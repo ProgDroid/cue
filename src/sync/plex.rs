@@ -275,9 +275,7 @@ impl CatalogueSource for PlexClient {
 
     async fn server_meta(&self) -> anyhow::Result<Vec<(String, String)>> {
         let body = self.get_json("/identity").await?;
-        Ok(parse_machine_id(&body)?
-            .map(|id| vec![("plex_machine_id".to_string(), id)])
-            .unwrap_or_default())
+        Ok(parse_machine_id(&body)?.map_or_default(|id| vec![("plex_machine_id".to_string(), id)]))
     }
 }
 

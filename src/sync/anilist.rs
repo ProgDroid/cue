@@ -142,7 +142,7 @@ struct GqlMedia {
 /// Returns an error if the body is not the expected JSON shape.
 pub fn parse_scores(body: &str) -> anyhow::Result<Vec<(i64, Option<f64>)>> {
     let r: GqlResp = serde_json::from_str(body)?;
-    let media = r.data.map(|d| d.page.media).unwrap_or_default();
+    let media = r.data.map_or_default(|d| d.page.media);
     Ok(media
         .into_iter()
         .map(|m| {

@@ -177,8 +177,7 @@ fn attributed_services(s: &Show, country: &str, services: &[Service]) -> Vec<Ser
     let available: HashSet<&str> = s
         .streaming_options
         .get(country)
-        .map(|opts| opts.iter().map(|o| o.service.id.as_str()).collect())
-        .unwrap_or_default();
+        .map_or_default(|opts| opts.iter().map(|o| o.service.id.as_str()).collect());
     services
         .iter()
         .copied()
@@ -208,23 +207,19 @@ fn show_to_fetched(s: Show, country: &str, services: &[Service]) -> FetchedTitle
             attributed
         }
     };
-    let links: Vec<(Service, String)> = s
-        .streaming_options
-        .get(country)
-        .map(|opts| {
-            services
-                .iter()
-                .filter_map(|svc| {
-                    let id = wanted_id(*svc)?;
-                    let link = opts
-                        .iter()
-                        .find(|o| o.service.id == id)
-                        .and_then(|o| o.link.clone())?;
-                    Some((*svc, link))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let links: Vec<(Service, String)> = s.streaming_options.get(country).map_or_default(|opts| {
+        services
+            .iter()
+            .filter_map(|svc| {
+                let id = wanted_id(*svc)?;
+                let link = opts
+                    .iter()
+                    .find(|o| o.service.id == id)
+                    .and_then(|o| o.link.clone())?;
+                Some((*svc, link))
+            })
+            .collect()
+    });
     let poster = s
         .image_set
         .as_ref()
