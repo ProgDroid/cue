@@ -12,3 +12,8 @@ node_modules
 
 # Serena MCP (removed 2026-12-17)
 .serena/
+
+# Beads / Dolt files (added by bd init)
+.dolt/
+.beads-credential-key
+.beads/proxieddb/
