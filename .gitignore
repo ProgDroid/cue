@@ -9,3 +9,6 @@ node_modules
 
 # SDD process scratch (ledger, task reports, review diffs)
 /.superpowers/
+
+# Serena MCP (removed 2026-12-17)
+.serena/
