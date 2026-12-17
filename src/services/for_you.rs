@@ -296,9 +296,10 @@ impl ForYouService {
     }
 }
 
-async fn result_key(pool: &SqlitePool) -> anyhow::Result<ResultKey> {
-    let row: (i64, i64, i64, i64, i64, i64, String, i64) = sqlx::query_as(
-        "SELECT
+/// The cache-key query, run on every `GET /api/for-you`. Its `title_embeddings`
+/// subqueries must stay answerable from an index: see
+/// `db::embeddings::tests::embedding_queries_never_read_the_vector_rows`.
+pub(crate) const RESULT_KEY_SQL: &str = "SELECT
             (SELECT COUNT(*) FROM title_embeddings WHERE model = ?1),
             (SELECT COALESCE(MAX(title_id), 0) FROM title_embeddings WHERE model = ?1),
             (SELECT COUNT(*) FROM titles),
@@ -306,11 +307,13 @@ async fn result_key(pool: &SqlitePool) -> anyhow::Result<ResultKey> {
             (SELECT COUNT(*) FROM user_ratings),
             (SELECT COALESCE(SUM(rating), 0) FROM user_ratings),
             (SELECT COALESCE(MAX(rated_at), '') FROM user_ratings),
-            (SELECT COUNT(*) FROM watch_history)",
-    )
-    .bind(EMBED_MODEL)
-    .fetch_one(pool)
-    .await?;
+            (SELECT COUNT(*) FROM watch_history)";
+
+async fn result_key(pool: &SqlitePool) -> anyhow::Result<ResultKey> {
+    let row: (i64, i64, i64, i64, i64, i64, String, i64) = sqlx::query_as(RESULT_KEY_SQL)
+        .bind(EMBED_MODEL)
+        .fetch_one(pool)
+        .await?;
     Ok(ResultKey {
         vectors: VectorKey {
             embeddings: row.0,

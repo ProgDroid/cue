@@ -3,6 +3,10 @@
 use serde::Serialize;
 use sqlx::SqlitePool;
 
+/// Embedded-title count for the status card. Must stay answerable from an index:
+/// see `db::embeddings::tests::embedding_queries_never_read_the_vector_rows`.
+pub(crate) const EMBEDDED_COUNT_SQL: &str = "SELECT COUNT(*) FROM title_embeddings";
+
 /// Latest run for one source, for `/api/sync/status`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -85,7 +89,7 @@ pub async fn catalogue_stats(pool: &SqlitePool) -> anyhow::Result<CatalogueStats
     )
     .fetch_one(pool)
     .await?;
-    let embedded: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM title_embeddings")
+    let embedded: i64 = sqlx::query_scalar(EMBEDDED_COUNT_SQL)
         .fetch_one(pool)
         .await?;
     Ok(CatalogueStats {

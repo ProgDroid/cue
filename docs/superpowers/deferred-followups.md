@@ -366,9 +366,25 @@ Homelab items that gate tuning and Phase 2 (need the live DB / a real MOTN key):
   caps accordingly.
 - **(b) Time a For you recompute after a rating.** Fallback if too slow:
   per-title top-50 neighbour lists.
+  **2026-12-17: the ranking is fast; the cache key was slow.** First
+  `GET /api/for-you` on the live server took 19.6 s (cached 0.07 s). The server
+  log's sqlx slow-statement warning puts 18.9 s of it in the cache-key query:
+  `COUNT(*)` / `MAX(title_id) ... WHERE model = ?` on `title_embeddings`, where
+  `model` sits after the 6 KB vector blob, so a cold page cache walks every
+  overflow page. Vector load, centring and `rank()` together took under 0.7 s, so
+  the top-50 neighbour-list fallback is not needed. Fixed by migration 0011 (a
+  covering `(model, title_id)` index) plus a `NOT IN` rewrite of
+  `missing_for_model`, which also took 20–71 s in every nightly sync. Guarded by
+  `embedding_queries_never_read_the_vector_rows`. Bead `cue-eel.9` closes once a
+  deployed build shows the first call fast.
 - **(c) After ~2 weeks, read `requestsThisMonth`** (Settings MOTN line) to clear
   the Phase 2 popularity gate.
+  **2026-12-17: cleared.** `GET /api/sync/status` on the live server (image
+  `60ae05e`, running since 2026-10-03) read `requestsThisMonth: 36` of 500 on
+  17 December, all delta runs: ~66/month. 66 + ~30 (popularity) + a 340-request
+  re-seed = 436, under 500. Only the current month is visible to the API.
 - **(d) Run the spec §10 `expiring` curl** to clear the Leaving soon gate.
+  Still open (bead `cue-1ue`): needs the MOTN key on the server.
 
 ### Deferred minors (sort orders Phase 1)
 

@@ -50,20 +50,25 @@ pub async fn upsert(
     Ok(())
 }
 
+/// Titles lacking an embedding for `?`; run by every sync's embedding backfill.
+///
+/// `NOT IN` rather than a `LEFT JOIN`: for the join SQLite picks a rowid lookup,
+/// which reads `model` from the row and so walks the vector's overflow pages; the
+/// subquery is answered from `idx_title_embeddings_model` alone. `title_id` is the
+/// primary key, so it is never NULL and `NOT IN` matches the join's semantics.
+pub(crate) const MISSING_FOR_MODEL_SQL: &str = "SELECT t.id FROM titles t
+         WHERE t.id NOT IN (SELECT title_id FROM title_embeddings WHERE model = ?)
+         ORDER BY t.id";
+
 /// Title ids that have no embedding row for `model`.
 ///
 /// # Errors
 /// Returns an error if the query fails.
 pub async fn missing_for_model(pool: &SqlitePool, model: &str) -> anyhow::Result<Vec<i64>> {
-    let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT t.id FROM titles t
-         LEFT JOIN title_embeddings e ON e.title_id = t.id AND e.model = ?
-         WHERE e.title_id IS NULL
-         ORDER BY t.id",
-    )
-    .bind(model)
-    .fetch_all(pool)
-    .await?;
+    let ids: Vec<i64> = sqlx::query_scalar(MISSING_FOR_MODEL_SQL)
+        .bind(model)
+        .fetch_all(pool)
+        .await?;
     Ok(ids)
 }
 
@@ -124,6 +129,62 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].0, missing[0]);
         assert_eq!(loaded[0].1, vec![0.1, 0.2, 0.3]);
+    }
+
+    /// Plan lines that read `title_embeddings` (by name or as alias `e`).
+    async fn embedding_plan_lines(pool: &SqlitePool, sql: &str) -> Vec<String> {
+        let rows: Vec<(i64, i64, i64, String)> =
+            sqlx::query_as(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .bind("m")
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        rows.into_iter()
+            .map(|(_, _, _, detail)| detail)
+            .filter(|d| {
+                d.contains("title_embeddings")
+                    || d.starts_with("SEARCH e ")
+                    || d.starts_with("SCAN e")
+            })
+            .collect()
+    }
+
+    /// `model` sits after the 6 KB `vector` blob, so any read of the table row
+    /// walks its overflow pages: on a cold cache the live server took 7-71 s per
+    /// query (2026-12-17). These queries only need ids, counts and the model, so
+    /// each must be answered from a covering index and never touch a row.
+    #[tokio::test]
+    async fn embedding_queries_never_read_the_vector_rows() {
+        let (pool, _dir) = seeded().await;
+        let queries = [
+            ("missing_for_model", MISSING_FOR_MODEL_SQL),
+            (
+                "for_you result key",
+                crate::services::for_you::RESULT_KEY_SQL,
+            ),
+            (
+                "status embedded count",
+                crate::db::sync_runs::EMBEDDED_COUNT_SQL,
+            ),
+        ];
+        let mut failures = Vec::new();
+        for (name, sql) in queries {
+            let lines = embedding_plan_lines(&pool, sql).await;
+            assert!(
+                !lines.is_empty(),
+                "{name}: no plan line touches title_embeddings; the probe is broken"
+            );
+            for line in lines {
+                if !line.contains("COVERING INDEX") {
+                    failures.push(format!("{name}: {line}"));
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "plans read title_embeddings rows:\n{}",
+            failures.join("\n")
+        );
     }
 
     #[tokio::test]
