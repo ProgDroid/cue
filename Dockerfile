@@ -21,10 +21,12 @@ COPY seed ./seed
 RUN cargo build --release
 
 # --- Runtime ---
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim AS runtime
 WORKDIR /app
+# upgrade: Debian's security fixes reach the package repo well before the base image.
 # wget is used by the HEALTHCHECK below (bookworm-slim ships neither curl nor wget).
 RUN apt-get update \
+ && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends ca-certificates wget \
  && rm -rf /var/lib/apt/lists/*
 # Run as a non-root user that owns the data dir. A FRESH named volume mounted at

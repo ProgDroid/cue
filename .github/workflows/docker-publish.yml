@@ -75,6 +75,8 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          # Never reuse the runtime stage: a cached apt-get upgrade would be stale.
+          no-cache-filters: runtime
 
       # OCI references must be lowercase, but github.repository preserves the
       # owner's case (ProgDroid). metadata-action lowercases its tags internally
