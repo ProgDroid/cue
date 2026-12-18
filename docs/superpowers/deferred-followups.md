@@ -364,6 +364,25 @@ Homelab items that gate tuning and Phase 2 (need the live DB / a real MOTN key):
 - **(a) Measure the real cosine spread** (raw and centred) on the live DB, then
   tune `FOR_YOU_K` / `FOR_YOU_LAMBDA` and the `MAX_POSITIVES` / `MAX_NEGATIVES`
   caps accordingly.
+  **2026-12-18: measured on a copy of the live DB; leave the constants alone, the
+  missing piece is a quality term** (bead `cue-eel.13`, needs a decision).
+  5,552 vectors; 293 rated catalogue titles (227 positive, 14 negative, so neither
+  cap is reached).
+  - Spread: random pairs raw 0.11 / 0.26 / 0.47 (1st / 50th / 99th percentile),
+    centred -0.18 / -0.01 / 0.25; median nearest neighbour 0.60 raw, 0.44 centred.
+    Centring does its job.
+  - 5-fold hold-out, AUC for telling 8+ from 5-or-less: 0.56 today (95% CI
+    0.45-0.66; 0.5 is chance). Every K in 1-40 and lambda in 0-1.5 lands in
+    0.52-0.57, inside the noise. Clamping `neg` at 0 changes nothing.
+  - Held-out 9+ titles rank at the 88th percentile against unrated titles, but
+    with the ratings shuffled they still reach the 86th: the ranking knows what
+    kind of title gets rated, hardly how much it is liked.
+  - The external score alone has AUC 0.98 (0.95-0.99; it is not leaking the user's
+    ratings: correlation 0.73, 8 of 293 equal). Adding it, both terms divided by
+    their catalogue-wide standard deviation, at weight 0.5 / 1 / 1.5 gives AUC
+    0.67 / 0.76 / 0.82 and 9+ percentile 93 / 95 / 96.
+  - Limits: one user, only 28 titles rated 5 or less, and people choose what they
+    rate, so the score's edge is probably smaller on unseen titles.
 - **(b) Time a For you recompute after a rating.** Fallback if too slow:
   per-title top-50 neighbour lists.
   **2026-12-17: the ranking is fast; the cache key was slow.** First
