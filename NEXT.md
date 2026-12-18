@@ -1,15 +1,16 @@
 # NEXT
 
 ## Where we are
-Watch status is built and tested, on the branch `feat/watch-status`, waiting for your yes to
-push. Each title is now Not seen, In progress or Watched, and a finished show comes back
-only when there is an episode you have not seen. It has not met your real Plex, AniList or
-streaming data yet. Still open from before: how fast "For you" opens after a night's sync.
+Watch status is built, tested and pushed to `main`, ready for you to deploy. Each title is
+now Not seen, In progress or Watched, and a finished show comes back only when there is an
+episode you have not seen. It has not met your real Plex, AniList or streaming data yet. Still open from before: how fast "For you" opens after a night's sync.
 
 ## How to run
 - Backend tests: `cargo test`. Lint gate: `cargo clippy --all-targets -- -D warnings`.
 - Frontend tests: `cd frontend && npm test`; build with `npm run build`.
-- Server: pull `ghcr.io/progdroid/cue:latest` and restart the compose stack.
+- Server: copy the database first (this update changes it, and the older version will not
+  start on the changed one), then pull `ghcr.io/progdroid/cue:latest` and restart the
+  compose stack.
 
 ## How it behaves
 The catalogue loads all ~5,600 titles in well under a second. A title opens a detail
