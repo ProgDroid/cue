@@ -1,9 +1,8 @@
 # NEXT
 
 ## Where we are
-Everything planned is built. "For you" learns from all 706 of your IMDb ratings, and
-public scores (including AniList) now decide 25% of it. That last part is published but
-not on the server yet. Next up: a smaller catalogue download and lighter Plex posters.
+Everything planned is built and on the server. "For you" learns from all 706 of your IMDb ratings, and
+public scores (including AniList) now decide 25% of it. Next up: a smaller catalogue download and lighter Plex posters.
 
 ## How to run
 - Backend tests: `cargo test`. Lint gate: `cargo clippy --all-targets -- -D warnings`.
@@ -16,7 +15,7 @@ view with description, cast, ratings and "Watch on" buttons that open Disney+,
 Crunchyroll or your Plex web app on that title. Ratings and watched marks stick.
 
 ## Try this
-- Pull the new image, restart and open "For you". About a fifth of the top 100 is new:
+- Open "For you". About a fifth of the top 100 is new:
   are the newcomers titles you would watch?
 - After the next 04:00 sync, open "For you" (the
   sort menu). It should appear in about a second, not twenty.
