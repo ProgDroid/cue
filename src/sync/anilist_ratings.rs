@@ -229,6 +229,15 @@ async fn fetch_list(client: &reqwest::Client, user: &str) -> anyhow::Result<Vec<
     Ok(all)
 }
 
+/// Store what the list says. Returns how many scores are stored.
+async fn store(pool: &SqlitePool, entries: Vec<Entry>, map: &AnimeIdMap) -> anyhow::Result<usize> {
+    anyhow::ensure!(!entries.is_empty(), "the AniList list is empty");
+    watch_state::replace_anilist(pool, &states(&entries, map)).await?;
+    let ratings = combine(entries, map);
+    anyhow::ensure!(!ratings.is_empty(), "the AniList list has no scores");
+    user_data::replace_anilist_ratings(pool, &ratings).await
+}
+
 /// Sync `user`'s `AniList` list: statuses into `watch_state`, scores into `user_ratings`,
 /// and embed the titles outside the catalogue so For you learns from them. Returns how
 /// many scores are stored.
@@ -247,12 +256,7 @@ pub async fn sync(
         .timeout(std::time::Duration::from_secs(30))
         .build()?;
     let map = load_map(&client, &data_dir.join("anime-list-full.json")).await?;
-    let entries = fetch_list(&client, user).await?;
-    anyhow::ensure!(!entries.is_empty(), "the AniList list is empty");
-    watch_state::replace_anilist(pool, &states(&entries, &map)).await?;
-    let ratings = combine(entries, &map);
-    anyhow::ensure!(!ratings.is_empty(), "the AniList list has no scores");
-    let stored = user_data::replace_anilist_ratings(pool, &ratings).await?;
+    let stored = store(pool, fetch_list(&client, user).await?, &map).await?;
     if let Some(embedder) = embedder {
         backfill_rated(pool, embedder).await?;
     }
@@ -353,6 +357,25 @@ mod tests {
         assert_eq!(states_of(&[("SOMETHING_NEW", 5)]), vec![]);
         let no_imdb = [("X", 1), ("X", 1), ("X", 1), ("COMPLETED", 5)];
         assert_eq!(states_of(&no_imdb), vec![]);
+    }
+
+    #[tokio::test]
+    async fn storing_a_list_keeps_both_statuses_and_scores() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("test.db");
+        let url = format!("sqlite:{}", db.to_string_lossy().replace('\\', "/"));
+        let pool = crate::db::init_pool(&url).await.unwrap();
+        let list = LIST.replacen(r#"{"score":100"#, r#"{"status":"CURRENT","score":100"#, 1);
+        let (entries, _) = parse_chunk(&list).unwrap();
+        assert_eq!(store(&pool, entries, &map()).await.unwrap(), 2);
+        let all = watch_state::load(&pool, None).await.unwrap();
+        // Scored, but one season is still being watched.
+        assert_eq!(all["tt1"].status, crate::models::WatchStatus::InProgress);
+
+        // An empty answer leaves everything alone.
+        assert!(store(&pool, vec![], &map()).await.is_err());
+        let after = watch_state::load(&pool, None).await.unwrap();
+        assert_eq!(after, all);
     }
 
     #[test]

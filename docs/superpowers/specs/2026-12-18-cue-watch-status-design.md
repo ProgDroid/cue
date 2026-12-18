@@ -35,7 +35,8 @@ available (DanDaDan between seasons) is not a good recommendation.
 2. With none of those, a rating: Watched.
 3. Otherwise Not seen.
 
-An unplayed Plex show says nothing, so a rating still makes it Watched.
+An unplayed Plex show says nothing, so a rating still makes it Watched. A show that was
+Watched on Plex stays Watched when it is deleted from Plex.
 
 AniList: Watching and Paused are In progress; Completed, Dropped and Rewatching are Watched.
 A show has several AniList entries: any In progress one makes the show In progress, otherwise
@@ -50,7 +51,7 @@ and never when Dropped on AniList. Pressing Watched again records a new choice, 
   added since". An arrival is ignored when the show last aired before the previous year:
   that is an old show joining the service, not a new episode. The service may notice an
   episode late, so one that turns up within two days of that latest mark does not count.
-- *Plex:* the show's episode count grew since the last sync and something is unplayed. Once
+- *Plex:* since the last sync the show has more episodes and more of them unplayed. Once
   everything is played the arrival is forgotten. A fully played show that gains
   an episode stays Watched, with the badge, until one of the new ones is played.
 
@@ -86,6 +87,9 @@ exactly from nothing: "stays Watched" depends on the previous sync.
 
 ## Known limits
 
+- An episode watched on Crunchyroll the day it lands, with an unplayed copy in Plex that the
+  nightly sync notices later, shows the badge. One press clears it. A grace period for Plex
+  would hide it, but could also hide a whole season added the day after a show was finished.
 - The service looks back 31 days, so older seasons of shows finished long ago are not
   flagged on Disney+ or Crunchyroll.
 - Adding old seasons to Plex of a show already marked Watched shows the badge. One press

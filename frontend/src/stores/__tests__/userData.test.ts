@@ -9,7 +9,9 @@ vi.mock('@/api/userData', () => ({
   clearRating: vi.fn(),
   setStatus: vi.fn(),
 }))
+vi.mock('@/api/client', () => ({ getCatalogue: vi.fn() }))
 import { setRating, clearRating, setStatus } from '@/api/userData'
+import { getCatalogue } from '@/api/client'
 
 const watched: WatchState = { status: 'watched', newEpisodes: false }
 const returning: WatchState = { status: 'watched', newEpisodes: true }
@@ -76,7 +78,7 @@ describe('catalogue store: watch status', () => {
     expect(store.stateOf(5)).toEqual(inProgress)
   })
 
-  it('pressing Watched again clears new episodes, and otherwise does nothing', async () => {
+  it('pressing Watched again is sent again; the other two are not', async () => {
     vi.mocked(setStatus).mockResolvedValue(watched)
     const store = useCatalogueStore()
     store.states[5] = returning
@@ -84,7 +86,10 @@ describe('catalogue store: watch status', () => {
     expect(setStatus).toHaveBeenCalledTimes(1)
     expect(store.stateOf(5)).toEqual(watched)
     await store.setStatus(5, 'watched')
-    expect(setStatus).toHaveBeenCalledTimes(1)
+    expect(setStatus).toHaveBeenCalledTimes(2)
+    store.states[5] = inProgress
+    await store.setStatus(5, 'in_progress')
+    expect(setStatus).toHaveBeenCalledTimes(2)
   })
 
   it('filters by what is left to watch', () => {
@@ -98,6 +103,41 @@ describe('catalogue store: watch status', () => {
     expect(shown()).toEqual([1, 2, 4])
     store.setSeen('watched')
     expect(shown()).toEqual([3, 4])
+  })
+})
+
+describe('catalogue store: a change made while the list is loading', () => {
+  const item = (state: WatchState, rating: number | null) =>
+    ({ id: 5, title: 'x', services: [], genres: [], rating, ...state }) as unknown as Title
+
+  it('survives a list that was read before it was saved', async () => {
+    const old = deferred<Title[]>()
+    vi.mocked(getCatalogue).mockReturnValueOnce(old.promise).mockResolvedValueOnce([item(watched, 9)])
+    vi.mocked(setStatus).mockResolvedValue(watched)
+    const store = useCatalogueStore()
+    const loading = store.load()
+    await store.setStatus(5, 'watched')
+    old.resolve([item(unseen, 9)])
+    await loading
+    expect(store.stateOf(5)).toEqual(watched)
+    expect(store.ratingOf(5)).toBe(9)
+  })
+
+  it.each([
+    ['saved', () => Promise.resolve(inProgress), inProgress],
+    ['refused', () => Promise.reject(new Error('x')), watched],
+  ] as const)('keeps the rating from the list when the change is %s later', async (_, answer, end) => {
+    const go = deferred<void>()
+    vi.mocked(setStatus).mockImplementation(() => go.promise.then(answer))
+    vi.mocked(getCatalogue).mockResolvedValueOnce([item(watched, 9)]).mockResolvedValueOnce([item(end, 9)])
+    const store = useCatalogueStore()
+    const loading = store.load()
+    const writing = store.setStatus(5, 'in_progress')
+    await new Promise((r) => setTimeout(r))
+    go.resolve()
+    await Promise.all([loading, writing])
+    expect(store.stateOf(5)).toEqual(end)
+    expect(store.ratingOf(5)).toBe(9)
   })
 })
 

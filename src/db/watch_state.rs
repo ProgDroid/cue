@@ -204,7 +204,9 @@ struct Before {
 }
 
 /// Replace what Plex says with a fresh scan, noting the shows that gained an episode.
-/// Returns how many titles have been played.
+///
+/// Returns how many titles have been played. A title that was Watched and is gone from
+/// Plex stays Watched: deleting it does not unsee it.
 ///
 /// # Errors
 /// Returns an error if any query fails (nothing is replaced then).
@@ -222,7 +224,9 @@ pub async fn replace_plex(
         }
     }
 
-    let mut tx = pool.begin().await?;
+    // Take the write lock first: a transaction that reads and then writes fails at once,
+    // without waiting, if anything else wrote in between.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let before: HashMap<String, Before> = sqlx::query_as::<_, Before>(
         "SELECT e.imdb_id, e.plex_at, e.plex_episodes, e.plex_played, w.at AS watched_at
          FROM show_episodes e
@@ -235,12 +239,21 @@ pub async fn replace_plex(
     .map(|b| (b.imdb_id.clone(), b))
     .collect();
 
-    sqlx::query("DELETE FROM watch_state WHERE source = 'plex'")
+    sqlx::query("DELETE FROM watch_state WHERE source = 'plex' AND status <> 'watched'")
         .execute(&mut *tx)
         .await?;
+    sqlx::query(
+        "UPDATE show_episodes SET plex_at = NULL, plex_episodes = NULL, plex_played = NULL",
+    )
+    .execute(&mut *tx)
+    .await?;
     let mut played = 0;
     for (key, r) in best {
         let prev = before.get(key);
+        sqlx::query("DELETE FROM watch_state WHERE source = 'plex' AND imdb_id = ?")
+            .bind(key)
+            .execute(&mut *tx)
+            .await?;
         if let Some(mark) = plex_mark(r, prev) {
             played += 1;
             sqlx::query(
@@ -255,9 +268,11 @@ pub async fn replace_plex(
         let Some(total) = r.episodes else {
             continue;
         };
+        // More episodes, and more of them unplayed: one that was played before this sync
+        // is not new, even when others (specials, say) were never played.
         let grew = prev
-            .and_then(|p| p.plex_episodes)
-            .is_some_and(|n| total > n);
+            .and_then(|p| p.plex_episodes.zip(p.plex_played))
+            .is_some_and(|(n, seen)| total > n && total - r.played > n - seen);
         let plex_at = if r.played >= total {
             None
         } else if grew {
@@ -596,6 +611,34 @@ mod store_tests {
     }
 
     #[tokio::test]
+    async fn unplayed_specials_do_not_make_a_played_finale_new() {
+        let (pool, _dir) = fresh_pool().await;
+        let later = i64::MAX / 4; // after the press below, whenever this test runs
+        sync(&pool, show(9, 11, 60), 100).await;
+        set_manual(&pool, "tt1", Watched).await.unwrap();
+        assert_eq!(
+            sync(&pool, show(10, 12, 150), later).await,
+            (Watched, false)
+        );
+        assert_eq!(sync(&pool, show(10, 13, 150), later).await, (Watched, true));
+    }
+
+    #[tokio::test]
+    async fn a_watched_show_deleted_from_plex_stays_watched() {
+        let (pool, _dir) = fresh_pool().await;
+        sync(&pool, show(10, 10, 60), 100).await;
+        assert_eq!(sync(&pool, show(10, 11, 60), 200).await, (Watched, true));
+        replace_plex(&pool, &[], 300).await.unwrap();
+        assert_eq!(state(&pool).await, (Watched, false), "nothing left to play");
+        // Back in the library with more episodes: a first sight, not an arrival.
+        assert_eq!(sync(&pool, show(0, 20, 0), 400).await, (Unseen, false));
+        // One only started does go.
+        sync(&pool, show(1, 20, 450), 500).await;
+        replace_plex(&pool, &[], 600).await.unwrap();
+        assert_eq!(state(&pool).await, (Unseen, false));
+    }
+
+    #[tokio::test]
     async fn marking_episodes_unplayed_in_plex_reopens_the_show() {
         let (pool, _dir) = fresh_pool().await;
         sync(&pool, show(10, 10, 60), 100).await;
@@ -630,7 +673,7 @@ mod store_tests {
     #[tokio::test]
     async fn a_scan_replaces_only_plex_rows() {
         let (pool, _dir) = fresh_pool().await;
-        sync(&pool, show(10, 10, 60), 100).await;
+        sync(&pool, show(1, 10, 60), 100).await;
         set_manual(&pool, "tt2", Watched).await.unwrap();
         replace_anilist(&pool, &[("tt3".into(), Mark::InProgress, 5)])
             .await

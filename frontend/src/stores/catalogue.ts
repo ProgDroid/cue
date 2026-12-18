@@ -82,6 +82,8 @@ interface State {
   askError: string | null
   userDataError: string | null
   pendingWrites: Map<number, PendingWrites>
+  /** Changes made so far: lets load() notice one made while it was reading. */
+  writesMade: number
 }
 
 export const useCatalogueStore = defineStore('catalogue', {
@@ -109,6 +111,7 @@ export const useCatalogueStore = defineStore('catalogue', {
     askError: null,
     userDataError: null,
     pendingWrites: markRaw(new Map()),
+    writesMade: 0,
   }),
 
   getters: {
@@ -214,6 +217,7 @@ export const useCatalogueStore = defineStore('catalogue', {
       this.userDataError = null
       const w = this.pendingWrites.get(id)!
       const seq = ++w.latest
+      this.writesMade++
       const sent = w.tail.then(send)
       w.tail = sent.catch(() => undefined)
       try {
@@ -239,10 +243,12 @@ export const useCatalogueStore = defineStore('catalogue', {
       this.pendingWrites.set(id, { latest: 0, tail: Promise.resolve(), saved })
     },
 
-    /** Choosing Watched again clears the new-episodes mark. */
+    /**
+     * Choosing Watched again is a new choice: it clears the new-episodes mark, and covers
+     * an episode watched today that the server has not noticed yet.
+     */
     async setStatus(id: number, status: WatchStatus) {
-      const now = this.stateOf(id)
-      if (now.status === status && !now.newEpisodes) return
+      if (status !== 'watched' && this.stateOf(id).status === status) return
       this.beginWrite(id)
       this.states[id] = { status, newEpisodes: false }
       await this.write(id, () => apiSetStatus(id, status), 'Could not update the status.')
@@ -264,7 +270,16 @@ export const useCatalogueStore = defineStore('catalogue', {
       this.status = 'loading'
       this.error = null
       try {
-        this.catalogue = markRaw(await getCatalogue())
+        // A list read before a change was saved would undo that change on screen.
+        let catalogue: Title[]
+        let writes: number
+        do {
+          while (this.pendingWrites.size > 0)
+            await Promise.all([...this.pendingWrites.values()].map(w => w.tail))
+          writes = this.writesMade
+          catalogue = await getCatalogue()
+        } while (writes !== this.writesMade)
+        this.catalogue = markRaw(catalogue)
         const states: Record<number, WatchState> = {}
         const ratings: Record<number, number> = {}
         for (const t of this.catalogue) {

@@ -372,6 +372,7 @@ mod orchestrator_tests {
     use super::*;
     use crate::db::{init_pool, seed::seed_if_empty};
     use crate::models::{Service, TitleKind};
+    use std::sync::atomic::AtomicUsize;
     use std::sync::Arc;
 
     struct FakeSource {
@@ -506,6 +507,7 @@ mod orchestrator_tests {
         services: Vec<Service>,
         fetch: anyhow::Result<Vec<FetchedTitle>>,
         plays: Option<Vec<WatchRecord>>,
+        episode_checks: AtomicUsize,
     }
     #[async_trait]
     impl CatalogueSource for WatchFake {
@@ -525,6 +527,7 @@ mod orchestrator_tests {
             Ok(self.plays.clone())
         }
         async fn sync_episodes(&self) -> anyhow::Result<usize> {
+            self.episode_checks.fetch_add(1, Ordering::SeqCst);
             anyhow::bail!("episode check down")
         }
     }
@@ -540,7 +543,7 @@ mod orchestrator_tests {
     async fn successful_source_replaces_plays() {
         let (p, _dir) = pool().await;
         // A stale plex row should be replaced by the new scan.
-        sqlx::query("INSERT INTO watch_state VALUES ('ttSTALE','plex','watched',1)")
+        sqlx::query("INSERT INTO watch_state VALUES ('ttSTALE','plex','in_progress',1)")
             .execute(&p)
             .await
             .unwrap();
@@ -555,6 +558,7 @@ mod orchestrator_tests {
                 played_at: 1_600_000_000,
                 film: true,
             }]),
+            episode_checks: AtomicUsize::new(0),
         }) as Arc<dyn CatalogueSource>;
         run_sync(&p, &[plex], None).await.unwrap();
 
@@ -580,6 +584,7 @@ mod orchestrator_tests {
             services: vec![Service::Plex],
             fetch: Err(anyhow::anyhow!("down")),
             plays: Some(vec![]),
+            episode_checks: AtomicUsize::new(0),
         }) as Arc<dyn CatalogueSource>;
         // A MOTN success so the run still does real work.
         let motn = Arc::new(WatchFake {
@@ -587,6 +592,7 @@ mod orchestrator_tests {
             services: vec![Service::Disney, Service::Crunchyroll],
             fetch: Ok(vec![title("ttC", vec![Service::Crunchyroll])]),
             plays: None,
+            episode_checks: AtomicUsize::new(0),
         }) as Arc<dyn CatalogueSource>;
         run_sync(&p, &[plex_fail, motn], None).await.unwrap();
         assert_eq!(plex_watch_count(&p).await, 1); // ttOLD survives the outage
@@ -605,9 +611,31 @@ mod orchestrator_tests {
             services: vec![Service::Disney, Service::Crunchyroll],
             fetch: Ok(vec![title("ttC", vec![Service::Crunchyroll])]),
             plays: None,
+            episode_checks: AtomicUsize::new(0),
         }) as Arc<dyn CatalogueSource>;
         run_sync(&p, &[motn], None).await.unwrap();
         assert_eq!(plex_watch_count(&p).await, 1); // ttOLD untouched (wipe-guard)
+    }
+
+    #[tokio::test]
+    async fn a_failing_episode_check_runs_and_does_not_fail_the_sync() {
+        let (p, _dir) = pool().await;
+        let motn = Arc::new(WatchFake {
+            name: "motn",
+            services: vec![Service::Disney],
+            fetch: Ok(vec![title("ttD", vec![Service::Disney])]),
+            plays: None,
+            episode_checks: AtomicUsize::new(0),
+        });
+        run_sync(&p, &[motn.clone() as Arc<dyn CatalogueSource>], None)
+            .await
+            .unwrap();
+        assert_eq!(motn.episode_checks.load(Ordering::SeqCst), 1);
+        let titles: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM titles")
+            .fetch_one(&p)
+            .await
+            .unwrap();
+        assert_eq!(titles, 1);
     }
 
     /// A fake source that returns links on fetch and key/value pairs from `server_meta`.
