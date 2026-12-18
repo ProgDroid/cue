@@ -7,6 +7,8 @@ use std::path::Path;
 use serde::Deserialize;
 use sqlx::SqlitePool;
 
+use crate::db::app_meta;
+use crate::db::motn_meta::now_unix;
 use crate::models::TitleKind;
 
 /// Maps a title's external ids to its `AniList` id, built from Fribb's
@@ -173,7 +175,8 @@ pub async fn fetch_scores(
     parse_scores(&text)
 }
 
-/// Write resolved `AniList` id + score for each `(title_id, anilist_id, score)`.
+/// Write resolved `AniList` id + score for each `(title_id, anilist_id, score)`; a
+/// missing score keeps the stored one.
 /// Returns the number of title rows updated.
 ///
 /// # Errors
@@ -185,7 +188,7 @@ pub async fn persist_scores(
     let mut updated = 0;
     let mut tx = pool.begin().await?;
     for (title_id, anilist_id, score) in rows {
-        let r = sqlx::query("UPDATE titles SET anilist_id = ?, anilist_score = ? WHERE id = ?")
+        let r = sqlx::query("UPDATE titles SET anilist_id = ?, anilist_score = COALESCE(?, anilist_score) WHERE id = ?")
             .bind(anilist_id)
             .bind(score)
             .bind(title_id)
@@ -201,6 +204,13 @@ pub async fn persist_scores(
 const FRIBB_URL: &str =
     "https://raw.githubusercontent.com/Fribb/anime-lists/master/anime-list-full.json";
 const MAP_TTL_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// `app_meta` key: unix time of the last complete score refresh.
+const REFRESHED_AT: &str = "anilist.refreshed_at";
+/// Scores drift while a show airs; a week keeps them current for ~25 requests.
+const REFRESH_SECS: i64 = 7 * 24 * 60 * 60;
+/// `AniList` allows 30 requests a minute when degraded, 90 normally.
+const REQUEST_GAP: std::time::Duration = std::time::Duration::from_secs(2);
 
 async fn load_map(client: &reqwest::Client, path: &Path) -> anyhow::Result<AnimeIdMap> {
     let fresh = std::fs::metadata(path)
@@ -222,10 +232,51 @@ async fn load_map(client: &reqwest::Client, path: &Path) -> anyhow::Result<Anime
     AnimeIdMap::parse(&std::fs::read_to_string(path)?)
 }
 
+/// Whether the last full score refresh is at least `REFRESH_SECS` old.
+async fn refresh_due(pool: &SqlitePool, now: i64) -> anyhow::Result<bool> {
+    let last = app_meta::get(pool, REFRESHED_AT).await?;
+    Ok(last
+        .and_then(|v| v.parse::<i64>().ok())
+        .is_none_or(|t| now.saturating_sub(t) >= REFRESH_SECS))
+}
+
+/// `(title_id, anilist_id)` of matched anime to fetch: those without a score, then,
+/// on a `refresh`, the scored ones too.
+async fn pending_titles(
+    pool: &SqlitePool,
+    map: &AnimeIdMap,
+    refresh: bool,
+) -> anyhow::Result<Vec<(i64, i64)>> {
+    // (db_id, imdb_id, tmdb_id, type, existing_anilist_score)
+    #[allow(clippy::type_complexity)] // 5-tuple from a raw query; a named struct would be overkill
+    let titles: Vec<(i64, Option<String>, Option<String>, String, Option<f64>)> =
+        sqlx::query_as("SELECT id, imdb_id, tmdb_id, type, anilist_score FROM titles")
+            .fetch_all(pool)
+            .await?;
+    let mut pending: Vec<(i64, i64)> = Vec::new();
+    let mut scored: Vec<(i64, i64)> = Vec::new();
+    for (id, imdb, tmdb, kind_str, existing) in titles {
+        if existing.is_some() && !refresh {
+            continue;
+        }
+        // `kind` selects the tmdb namespace so a movie can't match an anime's tv id.
+        let kind = TitleKind::parse(&kind_str).unwrap_or(TitleKind::Movie);
+        if let Some(anilist) = map.resolve(imdb.as_deref(), tmdb.as_deref(), kind) {
+            if existing.is_some() {
+                scored.push((id, anilist));
+            } else {
+                pending.push((id, anilist));
+            }
+        }
+    }
+    pending.append(&mut scored);
+    Ok(pending)
+}
+
 /// Enrich anime titles with `AniList` scores.
 ///
 /// Resolves every title's external ids against the Fribb map; for matches still
-/// missing a score, batch-fetches and persists. Wipe-guarded: any failure logs
+/// missing a score, and weekly for all of them, batch-fetches and persists. Wipe-guarded: any failure logs
 /// and returns `Ok(0)` without clearing existing scores.
 /// Returns the number of titles scored.
 ///
@@ -245,36 +296,25 @@ pub async fn enrich(pool: &SqlitePool, data_dir: &Path) -> anyhow::Result<u64> {
         }
     };
 
-    // (db_id, imdb_id, tmdb_id, type, existing_anilist_score)
-    #[allow(clippy::type_complexity)] // 5-tuple from a raw query; a named struct would be overkill
-    let titles: Vec<(i64, Option<String>, Option<String>, String, Option<f64>)> =
-        sqlx::query_as("SELECT id, imdb_id, tmdb_id, type, anilist_score FROM titles")
-            .fetch_all(pool)
-            .await?;
-
-    // (title_id, anilist_id) for matched anime that still need a score. `kind`
-    // selects the tmdb namespace so a movie can't match an anime's tv id.
-    let mut pending: Vec<(i64, i64)> = Vec::new();
-    for (id, imdb, tmdb, kind_str, existing) in titles {
-        if existing.is_some() {
-            continue; // already scored — skip (refresh is a deferred follow-up)
-        }
-        let kind = TitleKind::parse(&kind_str).unwrap_or(TitleKind::Movie);
-        if let Some(anilist) = map.resolve(imdb.as_deref(), tmdb.as_deref(), kind) {
-            pending.push((id, anilist));
-        }
-    }
+    let now = now_unix();
+    let refresh = refresh_due(pool, now).await?;
+    let pending = pending_titles(pool, &map, refresh).await?;
     if pending.is_empty() {
         return Ok(0);
     }
 
     let mut scored = 0;
-    for chunk in pending.chunks(50) {
+    let mut complete = true;
+    for (i, chunk) in pending.chunks(50).enumerate() {
+        if i > 0 {
+            tokio::time::sleep(REQUEST_GAP).await;
+        }
         let ids: Vec<i64> = chunk.iter().map(|(_, a)| *a).collect();
         let score_map = match fetch_scores(&client, &ids).await {
             Ok(s) => s.into_iter().collect::<HashMap<i64, Option<f64>>>(),
             Err(e) => {
                 tracing::error!("anilist: score fetch failed: {e:#}; retaining cached scores");
+                complete = false;
                 break; // keep whatever earlier chunks persisted; never wipe
             }
         };
@@ -290,7 +330,10 @@ pub async fn enrich(pool: &SqlitePool, data_dir: &Path) -> anyhow::Result<u64> {
             .collect();
         scored += persist_scores(pool, &rows).await?;
     }
-    tracing::info!("anilist: scored {scored} anime titles");
+    if refresh && complete {
+        app_meta::set(pool, REFRESHED_AT, &now.to_string()).await?;
+    }
+    tracing::info!("anilist: scored {scored} anime titles (full refresh: {refresh})");
     Ok(scored)
 }
 
@@ -305,6 +348,57 @@ mod tests {
         let db = dir.path().join("t.db");
         let url = format!("sqlite:{}", db.to_string_lossy().replace('\\', "/"));
         (crate::db::init_pool(&url).await.unwrap(), dir)
+    }
+
+    #[tokio::test]
+    async fn a_refresh_refetches_scored_titles_after_the_unscored() {
+        let (p, _dir) = pool().await;
+        sqlx::query(
+            "INSERT INTO titles (id, imdb_id, title, year, type, anilist_score) VALUES
+             (1, 'tt1', 'Scored', 2020, 'series', 8.0), (2, 'tt2', 'New', 2020, 'series', NULL),
+             (3, 'tt3', 'Not anime', 2020, 'series', NULL)",
+        )
+        .execute(&p)
+        .await
+        .unwrap();
+        let map = AnimeIdMap::parse(
+            r#"[{"anilist_id": 11, "imdb_id": "tt1"}, {"anilist_id": 22, "imdb_id": "tt2"}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            pending_titles(&p, &map, false).await.unwrap(),
+            vec![(2, 22)]
+        );
+        assert_eq!(
+            pending_titles(&p, &map, true).await.unwrap(),
+            vec![(2, 22), (1, 11)]
+        );
+    }
+
+    #[tokio::test]
+    async fn refresh_is_due_weekly() {
+        let (p, _dir) = pool().await;
+        assert!(refresh_due(&p, 1_000_000).await.unwrap(), "never refreshed");
+        app_meta::set(&p, REFRESHED_AT, "1000000").await.unwrap();
+        assert!(!refresh_due(&p, 1_000_000 + 6 * 86_400).await.unwrap());
+        assert!(refresh_due(&p, 1_000_000 + 7 * 86_400).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_refresh_without_a_score_keeps_the_old_one() {
+        let (p, _dir) = pool().await;
+        sqlx::query(
+            "INSERT INTO titles (id, title, year, type, anilist_score) VALUES (1, 'A', 2020, 'series', 8.0)",
+        )
+        .execute(&p)
+        .await
+        .unwrap();
+        persist_scores(&p, &[(1, 11, None)]).await.unwrap();
+        let score: Option<f64> = sqlx::query_scalar("SELECT anilist_score FROM titles")
+            .fetch_one(&p)
+            .await
+            .unwrap();
+        assert_eq!(score, Some(8.0));
     }
 
     #[tokio::test]
