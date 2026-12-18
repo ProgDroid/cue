@@ -1,16 +1,14 @@
 # NEXT
 
 ## Where we are
-Everything planned is built. "For you" can now learn from all 695 of your IMDb ratings,
-not just the 293 for titles on your services. That and a fix for wrong scores are
-published but not on the server yet. "Leaving soon" is dropped: the streaming catalogue
-has no leaving dates for Disney+ or Crunchyroll.
+Everything planned is built and on the server. "For you" learns from all 706 of your IMDb
+ratings, and measures better for it. Next up: whether public scores should count for 25%
+of "For you", then a smaller catalogue download and lighter Plex posters.
 
 ## How to run
 - Backend tests: `cargo test`. Lint gate: `cargo clippy --all-targets -- -D warnings`.
 - Frontend tests: `cd frontend && npm test`; build with `npm run build`.
-- Server: pull `ghcr.io/progdroid/cue:latest` and restart the compose stack. This update
-  adds one small database table on start-up (migration 0012).
+- Server: pull `ghcr.io/progdroid/cue:latest` and restart the compose stack.
 
 ## How it behaves
 The catalogue loads all ~5,600 titles in well under a second. A title opens a detail
@@ -18,9 +16,6 @@ view with description, cast, ratings and "Watch on" buttons that open Disney+,
 Crunchyroll or your Plex web app on that title. Ratings and watched marks stick.
 
 ## Try this
-- Pull the new image and restart. Then export your ratings from IMDb (Your Ratings page,
-  desktop site) and upload the CSV in Settings. "For you" only improves after that.
-- Open "For you" before and after the upload: is the new list more to your taste?
 - After the next 04:00 sync, open "For you" (the
   sort menu). It should appear in about a second, not twenty.
 - Go to Settings: the sync status card should also load straight away.
@@ -39,10 +34,9 @@ Crunchyroll or your Plex web app on that title. Ratings and watched marks stick.
 - "For you" is still slow on the first open after a sync.
 - Back from a title does not return you to the same place in the grid.
 - The rating filter misbehaves.
-- "For you" gets worse after you upload your ratings, or the upload fails.
 
 ## Housekeeping
-- After a few days with the new "For you", decide whether public scores should count for
+- Decide whether public scores should count for
   25% of it (recommended; 50% drifts towards whatever is popular).
 - When you rate more on IMDb, export and upload again. IMDb offers no automatic way.
 
@@ -52,5 +46,7 @@ Crunchyroll or your Plex web app on that title. Ratings and watched marks stick.
   streaming-catalogue cache, 4-7 s). Harmless at 4 am.
 
 ## Feedback log
+- 2026-12-18: "For you" was decent before, and "definitely improved slightly" after
+  uploading the full IMDb export.
 - 2026-12-17: "it went alright" (the last change was the memory clean-up and the
   project-start ritual).
