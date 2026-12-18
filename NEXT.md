@@ -41,6 +41,8 @@ Crunchyroll or your Plex web app on that title. Ratings and watched marks stick.
 - The rating filter misbehaves.
 
 ## Housekeeping
+- Two ideas for next are in `docs/parking-lot.md`: a login, and better AniList scores for
+  shows with several parts.
 - When you rate more on IMDb, export and upload again. IMDb offers no automatic way.
 
 ## Known rough edges
