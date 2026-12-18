@@ -35,6 +35,8 @@ struct Meta {
     view_count: Option<i64>,
     #[serde(rename = "lastViewedAt")]
     last_viewed_at: Option<i64>,
+    #[serde(rename = "leafCount")]
+    leaf_count: Option<i64>,
     #[serde(rename = "viewedLeafCount")]
     viewed_leaf_count: Option<i64>,
     #[serde(default, rename = "Guid")]
@@ -65,7 +67,7 @@ fn guid_value(guids: &[Tagged], scheme: &str) -> Option<String> {
 /// Plex does NOT return the per-item `<Guid>` external-ID array (`imdb://`,
 /// `tmdb://`, `plex://`) in a bulk `/library/sections/{key}/all` response
 /// unless `includeGuids=1` is requested. Without it, `parse_section` /
-/// `parse_watch_history` see an empty `guid` vec and every title resolves to a
+/// `parse_plays` see an empty `guid` vec and every title resolves to a
 /// NULL `imdb_id` (so user-data writes 422 and watch-history rows are dropped).
 fn section_all_path(key: &str) -> String {
     format!("/library/sections/{key}/all?includeGuids=1")
@@ -132,34 +134,33 @@ pub fn parse_section(json: &str) -> anyhow::Result<Vec<FetchedTitle>> {
         .collect())
 }
 
-/// Parse one `/library/sections/{key}/all` body into watched-title records.
+/// Parse one `/library/sections/{key}/all` body into what has been played.
 ///
-/// A movie is "watched" when `viewCount > 0`; a show is "watched" (touched /
-/// in-progress) when `viewedLeafCount > 0`. Items without an `imdb://` GUID are
-/// skipped — user-data is keyed on `imdb_id` (D6), so a non-imdb watch row
-/// would never surface in the catalogue read.
+/// Every show is kept, played or not, because its episode count reveals new episodes;
+/// a film only once played. Items without an `imdb://` GUID are skipped: user data is
+/// keyed on `imdb_id` (D6).
 ///
 /// # Errors
 /// Returns an error if the JSON does not match the expected shape.
-pub fn parse_watch_history(json: &str) -> anyhow::Result<Vec<WatchRecord>> {
+pub fn parse_plays(json: &str) -> anyhow::Result<Vec<WatchRecord>> {
     let parsed: Container = serde_json::from_str(json)?;
     Ok(parsed
         .media_container
         .metadata
         .into_iter()
         .filter_map(|m| {
-            let watched = match m.kind.as_str() {
-                "movie" => m.view_count.unwrap_or(0) > 0,
-                "show" => m.viewed_leaf_count.unwrap_or(0) > 0,
-                _ => false,
+            let film = m.kind == "movie";
+            let played = match m.kind.as_str() {
+                "movie" => m.view_count.filter(|n| *n > 0)?,
+                "show" => m.viewed_leaf_count.unwrap_or(0),
+                _ => return None,
             };
-            if !watched {
-                return None;
-            }
-            let key = guid_value(&m.guid, "imdb")?; // skip no-imdb items (W3)
             Some(WatchRecord {
-                key,
-                watched_at: m.last_viewed_at,
+                key: guid_value(&m.guid, "imdb")?,
+                played,
+                episodes: m.leaf_count.filter(|_| !film),
+                played_at: m.last_viewed_at.unwrap_or(0),
+                film,
             })
         })
         .collect())
@@ -218,7 +219,7 @@ impl PlexClient {
 
     /// Walk every movie/show library section, applying `parse` to each section's
     /// `/all` body and flattening the results. Shared by `fetch` (titles) and
-    /// `fetch_watch_history` (watch records) — only the per-body parser differs.
+    /// `fetch_plays` (watch records) — only the per-body parser differs.
     async fn for_each_section<T>(
         &self,
         parse: impl Fn(&str) -> anyhow::Result<Vec<T>>,
@@ -265,12 +266,8 @@ impl CatalogueSource for PlexClient {
         self.for_each_section(parse_section).await
     }
 
-    fn watch_history_source(&self) -> Option<&'static str> {
-        Some("plex")
-    }
-
-    async fn fetch_watch_history(&self) -> anyhow::Result<Vec<WatchRecord>> {
-        self.for_each_section(parse_watch_history).await
+    async fn fetch_plays(&self) -> anyhow::Result<Option<Vec<WatchRecord>>> {
+        self.for_each_section(parse_plays).await.map(Some)
     }
 
     async fn server_meta(&self) -> anyhow::Result<Vec<(String, String)>> {
@@ -419,27 +416,36 @@ mod tests {
     }
 
     #[test]
-    fn parse_watch_history_keeps_watched_movies_and_inprogress_shows() {
+    fn parse_plays_reads_films_and_episode_counts() {
         let json = r#"{"MediaContainer":{"Metadata":[
-          {"type":"movie","title":"Watched Film","viewCount":1,"lastViewedAt":1600000000,
+          {"type":"movie","viewCount":1,"lastViewedAt":1600000000,"title":"Watched Film",
            "Guid":[{"id":"imdb://tt1"}]},
-          {"type":"movie","title":"Unwatched Film","viewCount":0,
-           "Guid":[{"id":"imdb://tt2"}]},
-          {"type":"movie","title":"Never-Played Film",
-           "Guid":[{"id":"imdb://tt3"}]},
-          {"type":"show","title":"In-Progress Show","viewedLeafCount":4,"lastViewedAt":1700000000,
-           "Guid":[{"id":"imdb://tt4"}]},
-          {"type":"show","title":"Untouched Show","viewedLeafCount":0,
+          {"type":"movie","viewCount":0,"title":"Unwatched Film","Guid":[{"id":"imdb://tt2"}]},
+          {"type":"movie","title":"Never-Played Film","Guid":[{"id":"imdb://tt3"}]},
+          {"type":"show","title":"Started","leafCount":10,"viewedLeafCount":1,
+           "lastViewedAt":1700000000,"Guid":[{"id":"imdb://tt4"}]},
+          {"type":"show","title":"Finished","leafCount":10,"viewedLeafCount":10,
            "Guid":[{"id":"imdb://tt5"}]},
-          {"type":"movie","title":"Watched No IMDb","viewCount":2,
-           "Guid":[{"id":"tmdb://999"}]}
+          {"type":"show","title":"Untouched","leafCount":10,"Guid":[{"id":"imdb://tt6"}]},
+          {"type":"show","title":"No Total","viewedLeafCount":4,"Guid":[{"id":"imdb://tt7"}]},
+          {"type":"movie","title":"Watched No IMDb","viewCount":2,"Guid":[{"id":"tmdb://9"}]}
         ]}}"#;
-        let out = parse_watch_history(json).unwrap();
-        // Watched movie (tt1) + in-progress show (tt4) only. tt2/tt3/tt5 not watched;
-        // the no-imdb watched item is skipped (W3).
-        let keys: Vec<&str> = out.iter().map(|r| r.key.as_str()).collect();
-        assert_eq!(keys, vec!["tt1", "tt4"]);
-        assert_eq!(out[0].watched_at, Some(1_600_000_000));
-        assert_eq!(out[1].watched_at, Some(1_700_000_000));
+        let got: Vec<(String, i64, Option<i64>, i64, bool)> = parse_plays(json)
+            .unwrap()
+            .into_iter()
+            .map(|r| {
+                let finished = r.finished();
+                (r.key, r.played, r.episodes, r.played_at, finished)
+            })
+            .collect();
+        let want = [
+            ("tt1", 1, None, 1_600_000_000, true),
+            ("tt4", 1, Some(10), 1_700_000_000, false),
+            ("tt5", 10, Some(10), 0, true),
+            ("tt6", 0, Some(10), 0, false),
+            ("tt7", 4, None, 0, false),
+        ]
+        .map(|(k, p, e, at, f)| (k.to_string(), p, e, at, f));
+        assert_eq!(got, want);
     }
 }

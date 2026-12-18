@@ -5,7 +5,7 @@
 //! - `motn.requests.YYYY-MM` — MOTN HTTP requests made in that UTC month
 //! - `motn.catalogs.<country>` / `motn.catalogs_checked_at.<country>` — cached
 //!   `/countries` resolution (comma-separated catalog ids) and when it was checked
-//! - [`LAST_SEED_AT`], [`LAST_MODE`], [`SEED_FAILED_AT`]
+//! - [`LAST_SEED_AT`], [`LAST_MODE`], [`SEED_FAILED_AT`], [`EPISODES_SINCE`]
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -20,6 +20,8 @@ pub const LAST_SEED_AT: &str = "motn.last_seed_at";
 pub const LAST_MODE: &str = "motn.last_mode";
 /// Unix seconds of the last failed seed attempt (`0` once a seed succeeds).
 pub const SEED_FAILED_AT: &str = "motn.seed_failed_at";
+/// Unix seconds up to which new episodes have been read.
+pub const EPISODES_SINCE: &str = "motn.episodes_since";
 /// Prefix of the per-month request counter; the suffix is the UTC `YYYY-MM`.
 pub const REQUESTS_PREFIX: &str = "motn.requests.";
 

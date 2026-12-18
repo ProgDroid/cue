@@ -4,6 +4,8 @@ use serde::Deserialize;
 use sqlx::SqlitePool;
 
 use crate::db::user_data::{self, KeyLookup};
+use crate::db::watch_state::{self, WatchState};
+use crate::models::WatchStatus;
 
 #[derive(Deserialize)]
 pub struct RatingBody {
@@ -11,15 +13,15 @@ pub struct RatingBody {
 }
 
 #[derive(Deserialize)]
-pub struct WatchedBody {
-    pub watched: bool,
+pub struct StatusBody {
+    pub status: WatchStatus,
 }
 
 /// JSON body config with a custom extraction-error response.
 ///
 /// Renders body-extraction failures as the same `{"error": …}` JSON shape used
 /// for domain-validation errors, instead of actix's default plain-text 400.
-/// Attach to the rating/watched resources.
+/// Attach to the rating/status resources.
 #[must_use]
 pub fn rating_json_config() -> web::JsonConfig {
     web::JsonConfig::default().error_handler(|err, _req| {
@@ -48,6 +50,37 @@ async fn resolve_or_respond(pool: &SqlitePool, id: i64) -> Result<String, Box<Ht
     }
 }
 
+/// Answer a write with the rating given and the status the title has now: a rating can
+/// change it, and only the server knows what Plex and `AniList` say.
+async fn respond_with_state(
+    pool: &SqlitePool,
+    key: &str,
+    written: anyhow::Result<()>,
+    rating: Option<serde_json::Value>,
+) -> HttpResponse {
+    let state = match written {
+        Ok(()) => watch_state::load(pool, Some(key)).await,
+        Err(e) => Err(e),
+    };
+    match state {
+        Ok(mut states) => {
+            let WatchState {
+                status,
+                new_episodes,
+            } = states.remove(key).unwrap_or_default();
+            let mut body = serde_json::json!({ "status": status, "newEpisodes": new_episodes });
+            if let Some(r) = rating {
+                body["rating"] = r;
+            }
+            HttpResponse::Ok().json(body)
+        }
+        Err(e) => {
+            tracing::error!("saving user data failed: {e:#}");
+            HttpResponse::InternalServerError().finish()
+        }
+    }
+}
+
 /// `PUT /api/titles/{id}/rating` — set the 1-10 rating.
 pub async fn set_rating(
     pool: web::Data<SqlitePool>,
@@ -63,13 +96,8 @@ pub async fn set_rating(
         Ok(k) => k,
         Err(resp) => return *resp,
     };
-    match user_data::set_rating(pool.get_ref(), &key, i64::from(rating)).await {
-        Ok(()) => HttpResponse::Ok().json(serde_json::json!({ "rating": rating })),
-        Err(e) => {
-            tracing::error!("set_rating failed: {e:#}");
-            HttpResponse::InternalServerError().finish()
-        }
-    }
+    let written = user_data::set_rating(pool.get_ref(), &key, i64::from(rating)).await;
+    respond_with_state(pool.get_ref(), &key, written, Some(rating.into())).await
 }
 
 /// `DELETE /api/titles/{id}/rating` — clear the rating.
@@ -78,33 +106,22 @@ pub async fn clear_rating(pool: web::Data<SqlitePool>, path: web::Path<i64>) -> 
         Ok(k) => k,
         Err(resp) => return *resp,
     };
-    match user_data::clear_rating(pool.get_ref(), &key).await {
-        Ok(()) => HttpResponse::Ok().json(serde_json::json!({ "rating": null })),
-        Err(e) => {
-            tracing::error!("clear_rating failed: {e:#}");
-            HttpResponse::InternalServerError().finish()
-        }
-    }
+    let written = user_data::clear_rating(pool.get_ref(), &key).await;
+    respond_with_state(pool.get_ref(), &key, written, Some(serde_json::Value::Null)).await
 }
 
-/// `PUT /api/titles/{id}/watched` — set watched state.
-pub async fn set_watched(
+/// `PUT /api/titles/{id}/status` — set Not seen, In progress or Watched by hand.
+pub async fn set_status(
     pool: web::Data<SqlitePool>,
     path: web::Path<i64>,
-    body: web::Json<WatchedBody>,
+    body: web::Json<StatusBody>,
 ) -> impl Responder {
-    let watched = body.watched;
     let key = match resolve_or_respond(pool.get_ref(), path.into_inner()).await {
         Ok(k) => k,
         Err(resp) => return *resp,
     };
-    match user_data::set_watched(pool.get_ref(), &key, watched).await {
-        Ok(()) => HttpResponse::Ok().json(serde_json::json!({ "watched": watched })),
-        Err(e) => {
-            tracing::error!("set_watched failed: {e:#}");
-            HttpResponse::InternalServerError().finish()
-        }
-    }
+    let written = watch_state::set_manual(pool.get_ref(), &key, body.status).await;
+    respond_with_state(pool.get_ref(), &key, written, None).await
 }
 
 #[cfg(test)]
@@ -141,9 +158,9 @@ mod tests {
                 .route(web::delete().to(clear_rating)),
         )
         .service(
-            web::resource("/api/titles/{id}/watched")
+            web::resource("/api/titles/{id}/status")
                 .app_data(rating_json_config())
-                .route(web::put().to(set_watched)),
+                .route(web::put().to(set_status)),
         );
     }
 
@@ -165,6 +182,7 @@ mod tests {
         assert_eq!(resp.status(), 200);
         let body: serde_json::Value = test::read_body_json(resp).await;
         assert_eq!(body["rating"], 7);
+        assert_eq!(body["status"], "watched", "a rating means it was seen");
     }
 
     #[actix_web::test]
@@ -240,6 +258,7 @@ mod tests {
         assert_eq!(resp.status(), 200);
         let body: serde_json::Value = test::read_body_json(resp).await;
         assert!(body["rating"].is_null());
+        assert_eq!(body["status"], "unseen");
         let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_ratings")
             .fetch_one(&pool)
             .await
@@ -248,23 +267,39 @@ mod tests {
     }
 
     #[actix_web::test]
-    async fn put_watched_ok() {
+    async fn put_status_round_trips_and_rejects_unknown_ones() {
         let (pool, _dir) = fresh_pool().await;
         let id = insert_title(&pool, Some("tt100")).await;
+        let no_imdb = insert_title(&pool, None).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
                 .configure(test_routes),
         )
         .await;
-        let req = test::TestRequest::put()
-            .uri(&format!("/api/titles/{id}/watched"))
-            .set_json(serde_json::json!({ "watched": true }))
-            .to_request();
-        let resp = test::call_service(&app, req).await;
-        assert_eq!(resp.status(), 200);
-        let body: serde_json::Value = test::read_body_json(resp).await;
-        assert_eq!(body["watched"], true);
+        let put = |id: i64, status: &str| {
+            test::TestRequest::put()
+                .uri(&format!("/api/titles/{id}/status"))
+                .set_json(serde_json::json!({ "status": status }))
+                .to_request()
+        };
+        for status in ["watched", "in_progress", "unseen"] {
+            let resp = test::call_service(&app, put(id, status)).await;
+            assert_eq!(resp.status(), 200);
+            let body: serde_json::Value = test::read_body_json(resp).await;
+            assert_eq!(
+                body,
+                serde_json::json!({ "status": status, "newEpisodes": false })
+            );
+        }
+        for (id, status, code) in [
+            (id, "dropped", 400),
+            (no_imdb, "watched", 422),
+            (4242, "watched", 404),
+        ] {
+            let resp = test::call_service(&app, put(id, status)).await;
+            assert_eq!(resp.status(), code);
+        }
     }
 
     #[actix_web::test]

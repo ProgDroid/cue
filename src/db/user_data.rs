@@ -5,7 +5,6 @@ use sqlx::SqlitePool;
 use crate::db::rated_titles;
 use crate::import::imdb_ratings::RatingImport;
 use crate::sync::anilist_ratings::SyncedRating;
-use crate::sync::WatchRecord;
 
 /// Outcome of resolving a numeric title id to its `imdb_id` write key (D6).
 pub enum KeyLookup {
@@ -56,35 +55,6 @@ pub async fn clear_rating(pool: &SqlitePool, key: &str) -> anyhow::Result<()> {
         .bind(key)
         .execute(pool)
         .await?;
-    Ok(())
-}
-
-/// Set watched state via a single `manual` `watch_history` row.
-///
-/// Watching is idempotent (at most one manual row); un-watching deletes only
-/// `source = 'manual'` rows, leaving any imported `plex` history intact (D5.2).
-///
-/// # Errors
-/// Returns an error if the database query fails.
-pub async fn set_watched(pool: &SqlitePool, key: &str, watched: bool) -> anyhow::Result<()> {
-    if watched {
-        sqlx::query(
-            "INSERT INTO watch_history (imdb_id, source)
-             SELECT ?, 'manual'
-             WHERE NOT EXISTS (
-                 SELECT 1 FROM watch_history WHERE imdb_id = ? AND source = 'manual'
-             )",
-        )
-        .bind(key)
-        .bind(key)
-        .execute(pool)
-        .await?;
-    } else {
-        sqlx::query("DELETE FROM watch_history WHERE imdb_id = ? AND source = 'manual'")
-            .bind(key)
-            .execute(pool)
-            .await?;
-    }
     Ok(())
 }
 
@@ -180,41 +150,6 @@ pub async fn replace_anilist_ratings(
     Ok(stored)
 }
 
-/// Replace all `watch_history` rows of a given `source` with `records`,
-/// in one transaction. Rows of other sources (including `'manual'`) are
-/// untouched (D5.2). Returns the number of rows written.
-///
-/// `watched_at` is taken from each record's unix-epoch `watched_at` via
-/// `datetime(?, 'unixepoch')`, falling back to `datetime('now')` when absent.
-///
-/// # Errors
-/// Returns an error if any query or the transaction fails (rolls back; no
-/// partial replace).
-pub async fn replace_watch_history(
-    pool: &SqlitePool,
-    source: &str,
-    records: &[WatchRecord],
-) -> anyhow::Result<usize> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("DELETE FROM watch_history WHERE source = ?")
-        .bind(source)
-        .execute(&mut *tx)
-        .await?;
-    for r in records {
-        sqlx::query(
-            "INSERT INTO watch_history (imdb_id, watched_at, source)
-             VALUES (?, COALESCE(datetime(?, 'unixepoch'), datetime('now')), ?)",
-        )
-        .bind(&r.key)
-        .bind(r.watched_at)
-        .bind(source)
-        .execute(&mut *tx)
-        .await?;
-    }
-    tx.commit().await?;
-    Ok(records.len())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,134 +224,6 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(rows, 0);
-    }
-
-    #[tokio::test]
-    async fn set_watched_is_idempotent_and_manual_only() {
-        let (pool, _dir) = fresh_pool().await;
-        // A pre-existing imported plex row must survive an un-watch.
-        sqlx::query("INSERT INTO watch_history (imdb_id, source) VALUES ('tt100', 'plex')")
-            .execute(&pool)
-            .await
-            .unwrap();
-
-        set_watched(&pool, "tt100", true).await.unwrap();
-        set_watched(&pool, "tt100", true).await.unwrap(); // idempotent: no second manual row
-
-        let manual: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM watch_history WHERE imdb_id = 'tt100' AND source = 'manual'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(manual, 1);
-
-        set_watched(&pool, "tt100", false).await.unwrap();
-        let manual_after: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM watch_history WHERE imdb_id = 'tt100' AND source = 'manual'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        let plex_after: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM watch_history WHERE imdb_id = 'tt100' AND source = 'plex'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!((manual_after, plex_after), (0, 1));
-    }
-
-    #[tokio::test]
-    async fn manual_watch_unique_index_rejects_duplicate() {
-        let (pool, _dir) = fresh_pool().await;
-        sqlx::query("INSERT INTO watch_history (imdb_id, source) VALUES ('tt100', 'manual')")
-            .execute(&pool)
-            .await
-            .unwrap();
-
-        // A second manual row for the same title must be rejected: manual-watch
-        // idempotency is a hard invariant (partial UNIQUE INDEX), not just a
-        // guard in `set_watched`.
-        let dup =
-            sqlx::query("INSERT INTO watch_history (imdb_id, source) VALUES ('tt100', 'manual')")
-                .execute(&pool)
-                .await;
-        assert!(
-            dup.is_err(),
-            "duplicate manual row should violate the partial unique index"
-        );
-
-        // Plex rows are outside the partial index, so multiple plex rows for the
-        // same title remain allowed (Plex history can have repeat views).
-        for _ in 0..2 {
-            sqlx::query("INSERT INTO watch_history (imdb_id, source) VALUES ('tt100', 'plex')")
-                .execute(&pool)
-                .await
-                .unwrap();
-        }
-    }
-
-    #[tokio::test]
-    async fn replace_watch_history_replaces_plex_and_preserves_manual() {
-        use crate::sync::WatchRecord;
-        let (pool, _dir) = fresh_pool().await;
-
-        // Pre-existing state: a stale plex row + a manual row that must survive.
-        sqlx::query("INSERT INTO watch_history (imdb_id, source) VALUES ('ttOLD', 'plex')")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO watch_history (imdb_id, source) VALUES ('ttMAN', 'manual')")
-            .execute(&pool)
-            .await
-            .unwrap();
-
-        let records = vec![
-            WatchRecord {
-                key: "ttNEW".into(),
-                watched_at: Some(1_600_000_000),
-            },
-            WatchRecord {
-                key: "ttNODATE".into(),
-                watched_at: None,
-            },
-        ];
-        let written = replace_watch_history(&pool, "plex", &records)
-            .await
-            .unwrap();
-        assert_eq!(written, 2);
-
-        // Stale plex row gone; both new plex rows present; manual row preserved.
-        let plex: Vec<String> = sqlx::query_scalar(
-            "SELECT imdb_id FROM watch_history WHERE source = 'plex' ORDER BY imdb_id",
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        assert_eq!(plex, vec!["ttNEW".to_string(), "ttNODATE".to_string()]);
-
-        let manual: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM watch_history WHERE source = 'manual' AND imdb_id = 'ttMAN'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(manual, 1);
-
-        // Epoch converted to ISO; None fell back to a non-empty now() timestamp.
-        let dated: String =
-            sqlx::query_scalar("SELECT watched_at FROM watch_history WHERE imdb_id = 'ttNEW'")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(dated, "2020-09-13 12:26:40"); // datetime(1600000000,'unixepoch')
-        let nodate: String =
-            sqlx::query_scalar("SELECT watched_at FROM watch_history WHERE imdb_id = 'ttNODATE'")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_ne!(nodate, "");
     }
 
     fn synced(key: &str, rating: i64) -> SyncedRating {

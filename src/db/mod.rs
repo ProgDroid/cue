@@ -7,6 +7,7 @@ pub mod rated_titles;
 pub mod seed;
 pub mod sync_runs;
 pub mod user_data;
+pub mod watch_state;
 
 use std::str::FromStr;
 use std::time::Duration;
@@ -61,6 +62,7 @@ mod tests {
 
         for expected in [
             "motn_catalog_cache",
+            "show_episodes",
             "sync_runs",
             "title_cast",
             "title_embeddings",
@@ -68,7 +70,7 @@ mod tests {
             "title_services",
             "titles",
             "user_ratings",
-            "watch_history",
+            "watch_state",
         ] {
             assert!(
                 names.contains(&expected.to_string()),

@@ -1,5 +1,7 @@
-//! The user's own `AniList` scores, read from their list and stored next to their
-//! other ratings. `AniList` scores each season; cue rates the whole show, so the
+//! The user's own `AniList` list.
+//!
+//! It holds what they are watching or finished, and their scores, which are stored next
+//! to their other ratings. `AniList` scores each season; cue rates the whole show, so the
 //! scores of one `IMDb` title are averaged.
 
 use std::collections::BTreeMap;
@@ -10,6 +12,7 @@ use sqlx::SqlitePool;
 
 use super::anilist::{load_map, AnimeIdMap, ANILIST_URL, REQUEST_GAP};
 use crate::db::user_data;
+use crate::db::watch_state::{self, Mark};
 use crate::import::imdb_ratings::RatedTitle;
 use crate::models::TitleKind;
 use crate::services::embeddings::{backfill_rated, Embedder};
@@ -27,15 +30,41 @@ pub struct SyncedRating {
 
 const LIST_QUERY: &str = "query($user:String,$chunk:Int){MediaListCollection(userName:$user,\
 type:ANIME,status_not:PLANNING,chunk:$chunk,perChunk:500){hasNextChunk lists{entries{\
-score(format:POINT_100) updatedAt media{id format startDate{year} genres \
+status score(format:POINT_100) updatedAt media{id format startDate{year} genres \
 title{english romaji}}}}}}";
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Entry {
+    #[serde(default)]
+    status: ListStatus,
     score: f64,
     updated_at: Option<i64>,
     media: Media,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum ListStatus {
+    Current,
+    Paused,
+    Completed,
+    Repeating,
+    Dropped,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+impl ListStatus {
+    const fn mark(self) -> Option<Mark> {
+        match self {
+            Self::Current | Self::Paused => Some(Mark::InProgress),
+            Self::Completed | Self::Repeating => Some(Mark::Watched),
+            Self::Dropped => Some(Mark::Dropped),
+            Self::Unknown => None,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -99,6 +128,26 @@ fn parse_chunk(body: &str) -> anyhow::Result<(Vec<Entry>, bool)> {
     };
     let more = c.has_next_chunk.unwrap_or(false);
     Ok((c.lists.into_iter().flat_map(|l| l.entries).collect(), more))
+}
+
+/// What the list says about each title with an `IMDb` id, and when it last changed. A
+/// title has an entry per season: one in progress makes it in progress, otherwise the
+/// entry changed last decides.
+fn states(entries: &[Entry], map: &AnimeIdMap) -> Vec<(String, Mark, i64)> {
+    let mut by_title: BTreeMap<&str, (Mark, i64)> = BTreeMap::new();
+    for e in entries {
+        let (Some(key), Some(mark)) = (map.imdb_of(e.media.id), e.status.mark()) else {
+            continue;
+        };
+        let at = e.updated_at.unwrap_or(0);
+        let slot = by_title.entry(key).or_insert((mark, at));
+        let deciding = (mark == Mark::InProgress, at) > (slot.0 == Mark::InProgress, slot.1);
+        *slot = (if deciding { mark } else { slot.0 }, slot.1.max(at));
+    }
+    by_title
+        .into_iter()
+        .map(|(key, (mark, at))| (key.to_string(), mark, at))
+        .collect()
 }
 
 /// Average the scored entries of each title. An entry on several lists counts once.
@@ -180,12 +229,13 @@ async fn fetch_list(client: &reqwest::Client, user: &str) -> anyhow::Result<Vec<
     Ok(all)
 }
 
-/// Sync the scores on `user`'s `AniList` list into `user_ratings`, and embed the titles
-/// outside the catalogue so For you learns from them. Returns how many are stored.
+/// Sync `user`'s `AniList` list: statuses into `watch_state`, scores into `user_ratings`,
+/// and embed the titles outside the catalogue so For you learns from them. Returns how
+/// many scores are stored.
 ///
 /// # Errors
-/// Returns an error, leaving the stored ratings alone, if the list or the id map
-/// cannot be fetched, or holds no scores at all.
+/// Returns an error, leaving what is stored alone, if the list or the id map cannot be
+/// fetched or the list is empty. A list without scores keeps the stored ratings.
 pub async fn sync(
     pool: &SqlitePool,
     data_dir: &Path,
@@ -197,7 +247,10 @@ pub async fn sync(
         .timeout(std::time::Duration::from_secs(30))
         .build()?;
     let map = load_map(&client, &data_dir.join("anime-list-full.json")).await?;
-    let ratings = combine(fetch_list(&client, user).await?, &map);
+    let entries = fetch_list(&client, user).await?;
+    anyhow::ensure!(!entries.is_empty(), "the AniList list is empty");
+    watch_state::replace_anilist(pool, &states(&entries, &map)).await?;
+    let ratings = combine(entries, &map);
     anyhow::ensure!(!ratings.is_empty(), "the AniList list has no scores");
     let stored = user_data::replace_anilist_ratings(pool, &ratings).await?;
     if let Some(embedder) = embedder {
@@ -256,6 +309,50 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// The states of one title whose entries have these `(status, updatedAt)`.
+    fn states_of(entries: &[(&str, i64)]) -> Vec<(String, Mark, i64)> {
+        let list: Vec<String> = entries
+            .iter()
+            .zip(1..)
+            .map(|((status, at), id)| {
+                format!(
+                    r#"{{"status":"{status}","score":0,"updatedAt":{at},
+                        "media":{{"id":{id},"title":{{}}}}}}"#
+                )
+            })
+            .collect();
+        let body = format!(
+            r#"{{"data":{{"MediaListCollection":{{"lists":[{{"entries":[{}]}}]}}}}}}"#,
+            list.join(",")
+        );
+        states(&parse_chunk(&body).unwrap().0, &map())
+    }
+
+    #[test]
+    fn list_statuses_become_one_state_per_title() {
+        for (entries, mark, at) in [
+            (vec![("COMPLETED", 5)], Mark::Watched, 5),
+            (vec![("REPEATING", 5)], Mark::Watched, 5),
+            (vec![("PAUSED", 5)], Mark::InProgress, 5),
+            // One season in progress decides, whichever comes first or changed last.
+            (vec![("COMPLETED", 9), ("CURRENT", 5)], Mark::InProgress, 9),
+            (vec![("CURRENT", 5), ("COMPLETED", 9)], Mark::InProgress, 9),
+            // Otherwise the latest change does.
+            (vec![("COMPLETED", 5), ("DROPPED", 9)], Mark::Dropped, 9),
+            (vec![("COMPLETED", 9), ("DROPPED", 5)], Mark::Watched, 9),
+        ] {
+            assert_eq!(
+                states_of(&entries),
+                vec![("tt1".to_string(), mark, at)],
+                "{entries:?}"
+            );
+        }
+        // A status added later by AniList, and a title with no IMDb id (entry 4).
+        assert_eq!(states_of(&[("SOMETHING_NEW", 5)]), vec![]);
+        let no_imdb = [("X", 1), ("X", 1), ("X", 1), ("COMPLETED", 5)];
+        assert_eq!(states_of(&no_imdb), vec![]);
     }
 
     #[test]

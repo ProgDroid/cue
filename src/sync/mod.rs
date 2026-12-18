@@ -7,7 +7,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use sqlx::SqlitePool;
 
-use crate::db::sync_runs;
+use crate::db::motn_meta::now_unix;
+use crate::db::{sync_runs, watch_state};
 use crate::models::{Service, TitleKind};
 use crate::services::embeddings::{backfill, Embedder};
 
@@ -27,15 +28,32 @@ pub struct ImageRef {
     pub remote: bool,
 }
 
-/// One watched-title record emitted by a source's watch-history scan.
-///
-/// `key` is the user-data key (currently always an `imdb_id`, per D6).
-/// `watched_at` is the source's last-viewed unix epoch (seconds); `None`
-/// falls back to the DB default `datetime('now')`.
+/// What Plex knows about one title's plays.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchRecord {
+    /// The user-data key (an `imdb_id`, per D6).
     pub key: String,
-    pub watched_at: Option<i64>,
+    /// Episodes played, or plays of a film.
+    pub played: i64,
+    /// How many episodes a show has; `None` for a film, or when Plex did not say.
+    pub episodes: Option<i64>,
+    /// Last play in unix seconds, 0 when unknown.
+    pub played_at: i64,
+    /// A film, which is finished once played.
+    pub film: bool,
+}
+
+impl WatchRecord {
+    /// Everything there is has been played.
+    #[must_use]
+    pub fn finished(&self) -> bool {
+        self.played > 0 && (self.film || self.episodes.is_some_and(|n| self.played >= n))
+    }
+
+    /// Orders copies of one title from least to most played.
+    pub(crate) fn rank(&self) -> (bool, i64, i64) {
+        (self.finished(), self.played, self.played_at)
+    }
 }
 
 /// A source-agnostic catalogue row emitted by every `CatalogueSource`.
@@ -77,19 +95,21 @@ pub trait CatalogueSource: Send + Sync {
     /// Returns an error if the upstream request fails or a body cannot be parsed.
     async fn fetch(&self) -> anyhow::Result<Vec<FetchedTitle>>;
 
-    /// The `watch_history.source` tag this client writes, if any.
-    /// `Some(tag)` opts the source into the watch-history replace; the default
-    /// `None` skips it (so a non-watch source never wipes another's rows).
-    fn watch_history_source(&self) -> Option<&'static str> {
-        None
-    }
-
-    /// Fetch the user's watch history from this source (default: none).
+    /// What the user has played. The default `None` means this source does not know,
+    /// which leaves the stored plays alone; `Some` replaces them.
     ///
     /// # Errors
     /// Returns an error if the upstream request fails or a body cannot be parsed.
-    async fn fetch_watch_history(&self) -> anyhow::Result<Vec<WatchRecord>> {
-        Ok(Vec::new())
+    async fn fetch_plays(&self) -> anyhow::Result<Option<Vec<WatchRecord>>> {
+        Ok(None)
+    }
+
+    /// Note the episodes that arrived since the last call; returns how many.
+    ///
+    /// # Errors
+    /// Returns an error if a request, a body or a write fails. Never fatal to a sync.
+    async fn sync_episodes(&self) -> anyhow::Result<usize> {
+        Ok(0)
     }
 
     /// Server-global metadata to persist after a successful fetch (e.g. the Plex
@@ -185,25 +205,7 @@ pub async fn run_sync(
         tracing::info!("sync pruned {pruned} orphaned titles");
     }
 
-    // Apply watch history for each successful source that owns a watch tag.
-    // Secondary enrichment: a fetch or apply error is logged, never fatal, and
-    // a failed (or tag-less) source never runs a replace — so a Plex outage or
-    // a non-watch source (MOTN) cannot wipe existing plex rows.
-    for src in &ok_sources {
-        if let Some(tag) = src.watch_history_source() {
-            match src.fetch_watch_history().await {
-                Ok(records) => {
-                    match crate::db::user_data::replace_watch_history(pool, tag, &records).await {
-                        Ok(n) => tracing::info!("sync wrote {n} {tag} watch-history rows"),
-                        Err(e) => tracing::error!("watch-history apply failed for {tag}: {e:#}"),
-                    }
-                }
-                Err(e) => {
-                    tracing::error!("watch-history fetch failed for {}: {e:#}", src.name());
-                }
-            }
-        }
-    }
+    sync_watch_data(pool, &ok_sources).await;
 
     // Persist server-global metadata (e.g. Plex machineIdentifier) from each
     // successful source. Non-fatal: a failure logs and leaves the prior value,
@@ -237,6 +239,30 @@ pub async fn run_sync(
         Err(e) => tracing::warn!("sync_runs prune failed: {e:#}"),
     }
     Ok(())
+}
+
+/// Store the plays and new episodes of each source that answered.
+///
+/// Secondary enrichment: an error is logged, never fatal. A source that failed, or that
+/// does not know plays (MOTN), replaces nothing, so an outage cannot wipe Plex's rows.
+async fn sync_watch_data(pool: &SqlitePool, sources: &[&Arc<dyn CatalogueSource>]) {
+    for src in sources {
+        match src.fetch_plays().await {
+            Ok(Some(records)) => {
+                match watch_state::replace_plex(pool, &records, now_unix()).await {
+                    Ok(n) => tracing::info!("sync: {n} titles played on {}", src.name()),
+                    Err(e) => tracing::error!("storing plays from {} failed: {e:#}", src.name()),
+                }
+            }
+            Ok(None) => {}
+            Err(e) => tracing::error!("reading plays from {} failed: {e:#}", src.name()),
+        }
+        match src.sync_episodes().await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("sync: {n} episode arrivals from {}", src.name()),
+            Err(e) => tracing::error!("episode check on {} failed: {e:#}", src.name()),
+        }
+    }
 }
 
 /// Owns the sources + embedder and guards against concurrent runs.
@@ -479,8 +505,7 @@ mod orchestrator_tests {
         name: &'static str,
         services: Vec<Service>,
         fetch: anyhow::Result<Vec<FetchedTitle>>,
-        watch_source: Option<&'static str>,
-        watch: Vec<WatchRecord>,
+        plays: Option<Vec<WatchRecord>>,
     }
     #[async_trait]
     impl CatalogueSource for WatchFake {
@@ -496,26 +521,26 @@ mod orchestrator_tests {
                 Err(e) => Err(anyhow::anyhow!("{e}")),
             }
         }
-        fn watch_history_source(&self) -> Option<&'static str> {
-            self.watch_source
+        async fn fetch_plays(&self) -> anyhow::Result<Option<Vec<WatchRecord>>> {
+            Ok(self.plays.clone())
         }
-        async fn fetch_watch_history(&self) -> anyhow::Result<Vec<WatchRecord>> {
-            Ok(self.watch.clone())
+        async fn sync_episodes(&self) -> anyhow::Result<usize> {
+            anyhow::bail!("episode check down")
         }
     }
 
     async fn plex_watch_count(pool: &sqlx::SqlitePool) -> i64 {
-        sqlx::query_scalar("SELECT COUNT(*) FROM watch_history WHERE source = 'plex'")
+        sqlx::query_scalar("SELECT COUNT(*) FROM watch_state WHERE source = 'plex'")
             .fetch_one(pool)
             .await
             .unwrap()
     }
 
     #[tokio::test]
-    async fn successful_source_applies_watch_history() {
+    async fn successful_source_replaces_plays() {
         let (p, _dir) = pool().await;
         // A stale plex row should be replaced by the new scan.
-        sqlx::query("INSERT INTO watch_history (imdb_id, source) VALUES ('ttSTALE','plex')")
+        sqlx::query("INSERT INTO watch_state VALUES ('ttSTALE','plex','watched',1)")
             .execute(&p)
             .await
             .unwrap();
@@ -523,16 +548,18 @@ mod orchestrator_tests {
             name: "plex",
             services: vec![Service::Plex],
             fetch: Ok(vec![title("ttP", vec![Service::Plex])]),
-            watch_source: Some("plex"),
-            watch: vec![WatchRecord {
+            plays: Some(vec![WatchRecord {
                 key: "ttW".into(),
-                watched_at: Some(1_600_000_000),
-            }],
+                played: 1,
+                episodes: None,
+                played_at: 1_600_000_000,
+                film: true,
+            }]),
         }) as Arc<dyn CatalogueSource>;
         run_sync(&p, &[plex], None).await.unwrap();
 
         let rows: Vec<String> = sqlx::query_scalar(
-            "SELECT imdb_id FROM watch_history WHERE source = 'plex' ORDER BY imdb_id",
+            "SELECT imdb_id FROM watch_state WHERE source = 'plex' ORDER BY imdb_id",
         )
         .fetch_all(&p)
         .await
@@ -541,9 +568,9 @@ mod orchestrator_tests {
     }
 
     #[tokio::test]
-    async fn failed_source_does_not_wipe_watch_history() {
+    async fn failed_source_does_not_wipe_plays() {
         let (p, _dir) = pool().await;
-        sqlx::query("INSERT INTO watch_history (imdb_id, source) VALUES ('ttOLD','plex')")
+        sqlx::query("INSERT INTO watch_state VALUES ('ttOLD','plex','watched',1)")
             .execute(&p)
             .await
             .unwrap();
@@ -552,25 +579,23 @@ mod orchestrator_tests {
             name: "plex",
             services: vec![Service::Plex],
             fetch: Err(anyhow::anyhow!("down")),
-            watch_source: Some("plex"),
-            watch: vec![],
+            plays: Some(vec![]),
         }) as Arc<dyn CatalogueSource>;
         // A MOTN success so the run still does real work.
         let motn = Arc::new(WatchFake {
             name: "motn",
             services: vec![Service::Disney, Service::Crunchyroll],
             fetch: Ok(vec![title("ttC", vec![Service::Crunchyroll])]),
-            watch_source: None,
-            watch: vec![],
+            plays: None,
         }) as Arc<dyn CatalogueSource>;
         run_sync(&p, &[plex_fail, motn], None).await.unwrap();
         assert_eq!(plex_watch_count(&p).await, 1); // ttOLD survives the outage
     }
 
     #[tokio::test]
-    async fn tagless_source_does_not_touch_watch_history() {
+    async fn source_without_plays_does_not_touch_them() {
         let (p, _dir) = pool().await;
-        sqlx::query("INSERT INTO watch_history (imdb_id, source) VALUES ('ttOLD','plex')")
+        sqlx::query("INSERT INTO watch_state VALUES ('ttOLD','plex','watched',1)")
             .execute(&p)
             .await
             .unwrap();
@@ -579,8 +604,7 @@ mod orchestrator_tests {
             name: "motn",
             services: vec![Service::Disney, Service::Crunchyroll],
             fetch: Ok(vec![title("ttC", vec![Service::Crunchyroll])]),
-            watch_source: None,
-            watch: vec![],
+            plays: None,
         }) as Arc<dyn CatalogueSource>;
         run_sync(&p, &[motn], None).await.unwrap();
         assert_eq!(plex_watch_count(&p).await, 1); // ttOLD untouched (wipe-guard)

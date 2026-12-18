@@ -1,8 +1,9 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sqlx::SqlitePool;
 
+use crate::db::watch_state::{self, WatchState};
 use crate::models::{Service, TitleDto, TitleKind, TitleListItem, TitleListRow, TitleRow};
 
 /// A title is "new" for this long after it was added.
@@ -104,19 +105,16 @@ pub async fn fetch_catalogue(pool: &SqlitePool) -> anyhow::Result<Vec<TitleListI
         .await?;
     let rating_map: HashMap<String, i64> = ratings.into_iter().collect();
 
-    let watched = sqlx::query_scalar::<_, String>("SELECT DISTINCT imdb_id FROM watch_history")
-        .fetch_all(pool)
-        .await?;
-    let watched_set: HashSet<String> = watched.into_iter().collect();
+    let states = watch_state::load(pool, None).await?;
 
     let new_since = load_new_since(pool, unix_now()).await?;
 
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
         let kind = TitleKind::parse(&r.kind).unwrap_or(TitleKind::Movie);
-        let (watched, rating) = r.imdb_id.as_ref().map_or((false, None), |key| {
-            (watched_set.contains(key), rating_map.get(key).copied())
-        });
+        let key = r.imdb_id.as_ref();
+        let state = key.and_then(|k| states.get(k)).copied().unwrap_or_default();
+        let rating = key.and_then(|k| rating_map.get(k)).copied();
         out.push(TitleListItem {
             id: r.id,
             imdb_id: r.imdb_id,
@@ -128,7 +126,8 @@ pub async fn fetch_catalogue(pool: &SqlitePool) -> anyhow::Result<Vec<TitleListI
             score: r.score,
             anilist_score: r.anilist_score,
             len: r.length,
-            watched,
+            status: state.status,
+            new_episodes: state.new_episodes,
             rating,
             new_since: new_since.get(&r.id).copied(),
         });
@@ -197,21 +196,16 @@ pub async fn fetch_title(pool: &SqlitePool, id: i64) -> anyhow::Result<Option<Ti
     .fetch_all(pool)
     .await?;
 
-    let (watched, rating) = if let Some(key) = r.imdb_id.as_ref() {
+    let (state, rating) = if let Some(key) = r.imdb_id.as_ref() {
         let rating =
             sqlx::query_scalar::<_, i64>("SELECT rating FROM user_ratings WHERE imdb_id = ?")
                 .bind(key)
                 .fetch_optional(pool)
                 .await?;
-        let watched =
-            sqlx::query_scalar::<_, i64>("SELECT 1 FROM watch_history WHERE imdb_id = ? LIMIT 1")
-                .bind(key)
-                .fetch_optional(pool)
-                .await?
-                .is_some();
-        (watched, rating)
+        let state = watch_state::load(pool, Some(key)).await?.remove(key);
+        (state.unwrap_or_default(), rating)
     } else {
-        (false, None)
+        (WatchState::default(), None)
     };
 
     let new_since = load_new_since(pool, unix_now()).await?.get(&id).copied();
@@ -230,7 +224,8 @@ pub async fn fetch_title(pool: &SqlitePool, id: i64) -> anyhow::Result<Option<Ti
         len: r.length,
         desc: r.description,
         cast,
-        watched,
+        status: state.status,
+        new_episodes: state.new_episodes,
         rating,
         watchable,
         new_since,

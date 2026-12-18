@@ -27,7 +27,8 @@ mod tests {
     use actix_web::{test, web, App};
     use sqlx::SqlitePool;
 
-    use crate::db::{embeddings, init_pool, user_data};
+    use crate::db::{embeddings, init_pool, user_data, watch_state};
+    use crate::models::WatchStatus;
     use crate::services::embeddings::EMBED_MODEL;
     use crate::services::for_you::ForYouService;
 
@@ -85,7 +86,9 @@ mod tests {
         let closer = insert_title(&pool, "tt4", Some(&[0.8, 0.05, 0.0])).await;
         let farther = insert_title(&pool, "tt5", Some(&[0.0, 1.0, 0.0])).await;
         let watched = insert_title(&pool, "tt6", Some(&[0.85, 0.0, 0.0])).await;
-        user_data::set_watched(&pool, "tt6", true).await.unwrap();
+        watch_state::set_manual(&pool, "tt6", WatchStatus::Watched)
+            .await
+            .unwrap();
 
         let body = get_for_you(pool).await;
         assert_eq!(body["basis"], 3);

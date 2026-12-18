@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -56,6 +56,16 @@ impl TitleKind {
     }
 }
 
+/// How far the user is with a title. Watched means done with it: finished or dropped.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchStatus {
+    #[default]
+    Unseen,
+    InProgress,
+    Watched,
+}
+
 #[derive(Debug, Clone, FromRow)]
 pub struct TitleRow {
     pub id: i64,
@@ -101,7 +111,10 @@ pub struct TitleDto {
     pub len: String,
     pub desc: String,
     pub cast: Vec<String>,
-    pub watched: bool,
+    pub status: WatchStatus,
+    /// Watched, and an episode has arrived since.
+    #[serde(rename = "newEpisodes")]
+    pub new_episodes: bool,
     pub rating: Option<i64>,
     /// Services that resolve to a working watch link (availability only — no URLs).
     pub watchable: Vec<String>,
@@ -126,7 +139,10 @@ pub struct TitleListItem {
     #[serde(rename = "anilistScore")]
     pub anilist_score: Option<f64>,
     pub len: String,
-    pub watched: bool,
+    pub status: WatchStatus,
+    /// Watched, and an episode has arrived since.
+    #[serde(rename = "newEpisodes")]
+    pub new_episodes: bool,
     pub rating: Option<i64>,
     /// Unix seconds when the title was added, if it counts as "new"; else null.
     #[serde(rename = "newSince")]
@@ -152,7 +168,8 @@ mod tests {
             len: "164 min".to_string(),
             desc: "A replicant blade runner...".to_string(),
             cast: vec!["Ryan Gosling".to_string()],
-            watched: false,
+            status: WatchStatus::InProgress,
+            new_episodes: false,
             rating: None,
             watchable: vec![],
             new_since: Some(1_760_000_000),
@@ -165,6 +182,8 @@ mod tests {
         assert_eq!(v["anilistScore"], serde_json::Value::Null);
         assert_eq!(v["rating"], serde_json::Value::Null);
         assert_eq!(v["newSince"], 1_760_000_000);
+        assert_eq!(v["status"], "in_progress");
+        assert_eq!(v["newEpisodes"], false);
     }
 
     #[test]

@@ -35,9 +35,9 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                     .route(web::delete().to(user_data::clear_rating)),
             )
             .service(
-                web::resource("/titles/{id}/watched")
+                web::resource("/titles/{id}/status")
                     .app_data(user_data::rating_json_config())
-                    .route(web::put().to(user_data::set_watched)),
+                    .route(web::put().to(user_data::set_status)),
             )
             .route(
                 "/titles/{id}/watch/{service}",

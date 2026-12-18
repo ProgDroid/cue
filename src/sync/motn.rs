@@ -7,7 +7,7 @@ use serde::Deserialize;
 use sqlx::SqlitePool;
 
 use crate::db::motn_cache::CachedTitle;
-use crate::db::{app_meta, motn_cache, motn_meta, sync_runs};
+use crate::db::{app_meta, motn_cache, motn_meta, sync_runs, watch_state};
 use crate::models::{Service, TitleKind};
 use crate::sync::{CatalogueSource, FetchedTitle, ImageRef};
 
@@ -103,6 +103,9 @@ struct ChangeEntry {
     /// The service catalog this change applies to (changes are per service).
     #[serde(default)]
     service: Option<ServiceRef>,
+    /// When it happened, unix seconds; always there for a past change.
+    #[serde(default)]
+    timestamp: Option<i64>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -125,6 +128,7 @@ struct Show {
     rating: Option<f64>,
     runtime: Option<i64>,
     episode_count: Option<i64>,
+    last_air_year: Option<i64>,
     // Per-country streaming availability; each option names the `service` it's on.
     #[serde(default)]
     streaming_options: HashMap<String, Vec<StreamOption>>,
@@ -380,6 +384,64 @@ pub fn parse_changes(
 /// previous run's boundary is never missed. Idempotent: re-applying a `new`/`removed`
 /// for the same `showId` is a no-op.
 const CHANGES_OVERLAP_SECS: i64 = 6 * 3600;
+
+/// One page of episode changes.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct EpisodePage {
+    /// `(imdb_id, unix time)`.
+    arrivals: Vec<(String, i64)>,
+    /// The time of the last change on the page, counted or not.
+    last: Option<i64>,
+    next: Option<String>,
+}
+
+/// How far one episode check got.
+#[derive(Debug, Default)]
+struct EpisodeProgress {
+    found: usize,
+    /// The time of the last change read.
+    last: Option<i64>,
+    /// There was nothing more to read.
+    done: bool,
+}
+
+/// Parse one `/changes?item_type=episode&change_type=new` page.
+///
+/// A show that last aired before the previous year is skipped: its episodes are new to
+/// the service, not new. So is one without an `IMDb` id, which user data cannot key.
+fn parse_episode_page(json: &str) -> anyhow::Result<EpisodePage> {
+    let page: ChangesPage = serde_json::from_str(json)?;
+    let mut out = EpisodePage {
+        next: page.next_cursor.filter(|_| page.has_more),
+        ..EpisodePage::default()
+    };
+    for ch in &page.changes {
+        let Some(at) = ch.timestamp else { continue };
+        out.last = out.last.max(Some(at));
+        let Some(show) = page.shows.get(&ch.show_id) else {
+            continue;
+        };
+        let Some(imdb_id) = show.imdb_id.clone() else {
+            continue;
+        };
+        // Near enough: the rule below has a year to spare.
+        let year = 1970 + at / 31_556_952;
+        let ended = show.last_air_year.is_some_and(|last| last < year - 1);
+        if !ended {
+            out.arrivals.push((imdb_id, at));
+        }
+    }
+    Ok(out)
+}
+
+/// The first episode check, and one after a long gap, reads this far back (the service
+/// allows 31 days).
+const EPISODES_MAX_AGE_SECS: i64 = 30 * 86_400;
+/// Most requests one episode check may spend; the next run carries on from there.
+const EPISODES_MAX_REQUESTS: usize = 10;
+/// No episode checks once the month has used this many requests: a full seed takes about
+/// 340 of the 500, and the catalogue matters more.
+const EPISODES_BUDGET: i64 = 160;
 
 /// Which fetch strategy this run uses.
 enum SyncMode {
@@ -693,6 +755,40 @@ impl MotnClient {
         Ok(out)
     }
 
+    /// Read and store new episodes since `from`, oldest first, until there are no more or
+    /// the run's share of requests is spent. `progress` is right even after an error.
+    async fn read_episodes(&self, from: i64, progress: &mut EpisodeProgress) -> anyhow::Result<()> {
+        let (catalogs, _) = self.resolve_catalogs(false).await?;
+        let from = from.to_string();
+        let mut cursor: Option<String> = None;
+        for _ in 0..EPISODES_MAX_REQUESTS {
+            if motn_meta::requests_this_month(&self.pool).await? >= EPISODES_BUDGET {
+                break;
+            }
+            let mut query = vec![
+                ("country", self.country.as_str()),
+                ("catalogs", catalogs.as_str()),
+                ("item_type", "episode"),
+                ("change_type", "new"),
+                ("order_direction", "asc"),
+                ("from", from.as_str()),
+            ];
+            if let Some(c) = &cursor {
+                query.push(("cursor", c.as_str()));
+            }
+            let page = parse_episode_page(&self.get_text("/changes", &query).await?)?;
+            watch_state::record_streaming(&self.pool, &page.arrivals).await?;
+            progress.found += page.arrivals.len();
+            progress.last = progress.last.max(page.last);
+            cursor = page.next;
+            if cursor.is_none() {
+                progress.done = true;
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// Paginate `/changes` for one `change_type` since `from` (Unix seconds).
     ///
     /// # Errors
@@ -738,6 +834,29 @@ impl CatalogueSource for MotnClient {
 
     fn services(&self) -> &'static [Service] {
         &[Service::Disney, Service::Crunchyroll]
+    }
+
+    async fn sync_episodes(&self) -> anyhow::Result<usize> {
+        if motn_meta::requests_this_month(&self.pool).await? >= EPISODES_BUDGET {
+            tracing::warn!("MOTN episode check skipped: {EPISODES_BUDGET} requests this month");
+            return Ok(0);
+        }
+        let now = motn_meta::now_unix();
+        let oldest = now - EPISODES_MAX_AGE_SECS;
+        let from = motn_meta::get_i64(&self.pool, motn_meta::EPISODES_SINCE)
+            .await?
+            .map_or(oldest, |since| since.max(oldest));
+        let mut progress = EpisodeProgress::default();
+        let result = self.read_episodes(from, &mut progress).await;
+        let since = if progress.done {
+            now - CHANGES_OVERLAP_SECS
+        } else {
+            // Carry on from the last change read. Always move on if anything was read, or
+            // more changes in one second than a run can read would repeat for ever.
+            progress.last.map_or(from, |last| last.max(from + 1))
+        };
+        motn_meta::set_i64(&self.pool, motn_meta::EPISODES_SINCE, since).await?;
+        result.map(|()| progress.found)
     }
 
     /// Seed or delta, then return the whole cache. Never `Ok(vec![])` from
@@ -811,6 +930,38 @@ impl CatalogueSource for MotnClient {
 mod tests {
     use super::*;
     use crate::models::{Service, TitleKind};
+
+    #[test]
+    fn episode_page_skips_ended_shows_and_those_without_an_imdb_id() {
+        let change = |show: &str, at: i64| {
+            serde_json::json!({"changeType": "new", "itemType": "episode",
+                "showId": show, "timestamp": at})
+        };
+        let json = serde_json::json!({
+            "hasMore": true, "nextCursor": "c",
+            // 1797552000 is in December 2026.
+            "changes": [change("airing", 1_797_552_000), change("last-year", 1_797_552_001),
+                change("ended", 1_797_552_002), change("unknown-year", 1_797_552_003),
+                change("no-imdb", 1_797_552_004), change("no-detail", 1_797_552_005)],
+            "shows": {
+                "airing": {"imdbId": "tt1", "title": "A", "showType": "series", "lastAirYear": 2026},
+                "last-year": {"imdbId": "tt2", "title": "B", "showType": "series", "lastAirYear": 2025},
+                "ended": {"imdbId": "tt3", "title": "C", "showType": "series", "lastAirYear": 2024},
+                "unknown-year": {"imdbId": "tt4", "title": "D", "showType": "series"},
+                "no-imdb": {"title": "E", "showType": "series", "lastAirYear": 2026},
+            },
+        });
+        let page = parse_episode_page(&json.to_string()).unwrap();
+        let keys: Vec<&str> = page.arrivals.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["tt1", "tt2", "tt4"]);
+        assert_eq!(page.arrivals[0].1, 1_797_552_000);
+        assert_eq!(
+            page.last,
+            Some(1_797_552_005),
+            "skipped changes were read too"
+        );
+        assert_eq!(page.next.as_deref(), Some("c"));
+    }
 
     #[test]
     fn resolve_services_maps_present_and_skips_absent() {
@@ -1193,8 +1344,8 @@ mod fetch_tests {
 
     use super::*;
     use crate::db::motn_meta::{
-        catalogs_checked_key, catalogs_key, get_i64, now_unix, requests_this_month, set_i64,
-        LAST_MODE, LAST_SEED_AT, SEED_FAILED_AT,
+        catalogs_checked_key, catalogs_key, get_i64, increment_requests, now_unix,
+        requests_this_month, set_i64, EPISODES_SINCE, LAST_MODE, LAST_SEED_AT, SEED_FAILED_AT,
     };
     use crate::db::{app_meta, init_pool, motn_cache, sync_runs};
 
@@ -1311,6 +1462,130 @@ mod fetch_tests {
             .into_iter()
             .map(|t| t.title)
             .collect()
+    }
+
+    /// One episode change per page, for ever. Its time is `from` plus the page number,
+    /// which the cursor carries.
+    fn endless_episodes(p: &str) -> (u16, String) {
+        if p.starts_with("/countries") {
+            return (200, COUNTRIES.into());
+        }
+        assert!(p.contains("item_type=episode") && p.contains("order_direction=asc"));
+        let arg = |name: &str| -> Option<i64> {
+            let rest = p.split(&format!("{name}=")).nth(1)?;
+            rest.split('&').next()?.parse().ok()
+        };
+        let page = arg("cursor").unwrap_or(0);
+        (200, episode_page(arg("from").unwrap() + page, page + 1))
+    }
+
+    /// The same, but every change is in the same second.
+    fn one_crowded_second(p: &str) -> (u16, String) {
+        if p.starts_with("/countries") {
+            return (200, COUNTRIES.into());
+        }
+        let from = p.split("from=").nth(1).unwrap();
+        let from = from.split('&').next().unwrap().parse().unwrap();
+        (200, episode_page(from, 1))
+    }
+
+    fn episode_page(at: i64, next: i64) -> String {
+        serde_json::json!({
+            "changes": [{"changeType": "new", "itemType": "episode", "showId": "1", "timestamp": at}],
+            "shows": {"1": {"imdbId": "tt1", "title": "A", "showType": "series"}},
+            "hasMore": true,
+            "nextCursor": next.to_string(),
+        })
+        .to_string()
+    }
+
+    async fn episodes_since(pool: &SqlitePool) -> Option<i64> {
+        get_i64(pool, EPISODES_SINCE).await.unwrap()
+    }
+
+    #[actix_web::test]
+    async fn the_episode_check_is_capped_and_resumes_where_it_stopped() {
+        let (_dir, pool) = test_pool().await;
+        let (base, hits) = fake_motn(endless_episodes).await;
+        let c = client(&pool, "gb", base);
+        let start = now_unix() - 1000;
+        set_i64(&pool, EPISODES_SINCE, start).await.unwrap();
+
+        assert_eq!(c.sync_episodes().await.unwrap(), 10);
+        assert_eq!(hits.load(Ordering::SeqCst), 11, "countries + 10 pages");
+        assert_eq!(episodes_since(&pool).await, Some(start + 9));
+        let stored: i64 =
+            sqlx::query_scalar("SELECT streaming_at FROM show_episodes WHERE imdb_id = 'tt1'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored, start + 9);
+
+        c.sync_episodes().await.unwrap();
+        assert_eq!(episodes_since(&pool).await, Some(start + 18));
+    }
+
+    #[actix_web::test]
+    async fn a_second_with_more_changes_than_a_run_reads_is_left_behind() {
+        let (_dir, pool) = test_pool().await;
+        let (base, _) = fake_motn(one_crowded_second).await;
+        let start = now_unix() - 1000;
+        set_i64(&pool, EPISODES_SINCE, start).await.unwrap();
+        client(&pool, "gb", base).sync_episodes().await.unwrap();
+        assert_eq!(episodes_since(&pool).await, Some(start + 1));
+    }
+
+    #[actix_web::test]
+    async fn a_finished_episode_check_starts_near_now_next_time() {
+        // Never run before, and a mark older than the service can look back.
+        for old in [None, Some(5)] {
+            let (_dir, pool) = test_pool().await;
+            let (base, _) = fake_motn(|p| {
+                if let Some(from) = p.split("&from=").nth(1) {
+                    let from: i64 = from.split('&').next().unwrap().parse().unwrap();
+                    assert!(now_unix() - from <= 31 * 86_400, "too far back: {from}");
+                }
+                standard(p)
+            })
+            .await;
+            if let Some(old) = old {
+                set_i64(&pool, EPISODES_SINCE, old).await.unwrap();
+            }
+            assert_eq!(client(&pool, "gb", base).sync_episodes().await.unwrap(), 0);
+            let since = episodes_since(&pool).await.unwrap();
+            assert!((now_unix() - 6 * 3600 - since).abs() < 60, "{since}");
+        }
+    }
+
+    #[actix_web::test]
+    async fn the_episode_check_leaves_room_for_a_seed() {
+        let (_dir, pool) = test_pool().await;
+        let (base, hits) = fake_motn(endless_episodes).await;
+        let c = client(&pool, "gb", base);
+        for _ in 0..157 {
+            increment_requests(&pool).await.unwrap();
+        }
+        c.sync_episodes().await.unwrap();
+        assert_eq!(requests_this_month(&pool).await.unwrap(), 160);
+        c.sync_episodes().await.unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 3, "none at the limit");
+    }
+
+    #[actix_web::test]
+    async fn a_failed_episode_check_keeps_its_place() {
+        let (_dir, pool) = test_pool().await;
+        let (base, _) = fake_motn(|p| {
+            if p.starts_with("/countries") {
+                (200, COUNTRIES.into())
+            } else {
+                (500, String::new())
+            }
+        })
+        .await;
+        let start = now_unix() - 1000;
+        set_i64(&pool, EPISODES_SINCE, start).await.unwrap();
+        assert!(client(&pool, "gb", base).sync_episodes().await.is_err());
+        assert_eq!(episodes_since(&pool).await, Some(start));
     }
 
     #[actix_web::test]

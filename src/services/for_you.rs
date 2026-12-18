@@ -11,9 +11,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use serde::Serialize;
-use sqlx::SqlitePool;
+use sqlx::{Row, SqlitePool};
 use tokio::sync::Mutex;
 
+use crate::db::watch_state::{self, DISLIKED_MAX};
 use crate::db::{embeddings, rated_titles};
 use crate::services::embeddings::EMBED_MODEL;
 use crate::services::similarity::{centroid, dot};
@@ -196,7 +197,9 @@ pub(crate) fn candidate_score(
 
 /// Rank every candidate (catalogue titles in `set`, not in `excluded`) for the ratings.
 ///
-/// Similarity to what the user likes, plus `FOR_YOU_SCORE_SHARE` of public score. Fewer than `MIN_BASIS` positives yields no ids.
+/// Similarity to what the user likes, plus `FOR_YOU_SCORE_SHARE` of public score. Fewer
+/// than `MIN_BASIS` positives yields no ids. A rated candidate (a show with more to
+/// watch) is scored against the other ratings only: it would always match itself.
 #[must_use]
 #[allow(clippy::implicit_hasher)] // fixed interface: callers always pass the default hasher
 pub fn rank(set: &VectorSet, ratings: &[Rated], excluded: &HashSet<i64>) -> ForYouResult {
@@ -227,6 +230,20 @@ pub fn rank(set: &VectorSet, ratings: &[Rated], excluded: &HashSet<i64>) -> ForY
         .into_iter()
         .filter(|(id, _)| !excluded.contains(id))
         .map(|(id, s)| {
+            let others = |basis: &[(i64, f32)]| -> Vec<(&[f32], f32)> {
+                basis.iter().filter(|b| b.0 != id).map(vec_of).collect()
+            };
+            let in_basis = sel
+                .positives
+                .iter()
+                .chain(&sel.negatives)
+                .any(|b| b.0 == id);
+            let s = if in_basis {
+                let c = &set.vecs[set.index[&id]];
+                candidate_score(c, &others(&sel.positives), &others(&sel.negatives))
+            } else {
+                s
+            };
             let quality = set.quality.get(&id).copied().unwrap_or(0.0);
             let z = (s - mean) / sd;
             (
@@ -293,7 +310,9 @@ struct ResultKey {
     ratings: i64,
     rating_sum: i64,
     last_rated_at: String,
-    watched: i64,
+    /// Rows, and sums that move with any change of status or time.
+    watch_state: (i64, i64, i64),
+    arrivals: i64,
 }
 
 #[derive(Default)]
@@ -392,33 +411,39 @@ pub(crate) const RESULT_KEY_SQL: &str = "SELECT
             (SELECT COUNT(*) FROM user_ratings),
             (SELECT COALESCE(SUM(rating), 0) FROM user_ratings),
             (SELECT COALESCE(MAX(rated_at), '') FROM user_ratings),
-            (SELECT COUNT(*) FROM watch_history),
+            (SELECT COUNT(*) FROM watch_state),
+            (SELECT COALESCE(SUM(at), 0) FROM watch_state),
+            (SELECT COALESCE(SUM(at * unicode(status)), 0) FROM watch_state),
+            (SELECT COALESCE(SUM(COALESCE(streaming_at, 0) + COALESCE(plex_at, 0)), 0)
+                FROM show_episodes),
             (SELECT COUNT(*) FROM rated_titles WHERE model = ?1),
             (SELECT COALESCE(MAX(id), 0) FROM rated_titles WHERE model = ?1)";
 
 async fn result_key(pool: &SqlitePool) -> anyhow::Result<ResultKey> {
-    let row: (i64, i64, i64, i64, i64, i64, String, i64, i64, i64) = sqlx::query_as(RESULT_KEY_SQL)
+    let row = sqlx::query(RESULT_KEY_SQL)
         .bind(EMBED_MODEL)
         .fetch_one(pool)
         .await?;
+    let n = |i: usize| row.try_get::<i64, _>(i);
     Ok(ResultKey {
         vectors: VectorKey {
-            embeddings: row.0,
-            max_embedded_id: row.1,
-            titles: row.2,
-            last_sync_id: row.3,
-            rated_embeddings: row.8,
-            max_rated_id: row.9,
+            embeddings: n(0)?,
+            max_embedded_id: n(1)?,
+            titles: n(2)?,
+            last_sync_id: n(3)?,
+            rated_embeddings: n(11)?,
+            max_rated_id: n(12)?,
         },
-        ratings: row.4,
-        rating_sum: row.5,
-        last_rated_at: row.6,
-        watched: row.7,
+        ratings: n(4)?,
+        rating_sum: n(5)?,
+        last_rated_at: row.try_get(6)?,
+        watch_state: (n(7)?, n(8)?, n(9)?),
+        arrivals: n(10)?,
     })
 }
 
-/// Every rating that can have a vector (see [`Rated`]), and the ids to exclude (rated
-/// or watched titles).
+/// Every rating that can have a vector (see [`Rated`]), and the ids to exclude: titles
+/// with nothing left to watch, and those the user disliked.
 async fn load_user_state(pool: &SqlitePool) -> anyhow::Result<(Vec<Rated>, HashSet<i64>)> {
     let rows: Vec<(i64, i64, String)> = sqlx::query_as(
         "SELECT t.id, r.rating, r.rated_at
@@ -430,13 +455,17 @@ async fn load_user_state(pool: &SqlitePool) -> anyhow::Result<(Vec<Rated>, HashS
     )
     .fetch_all(pool)
     .await?;
-    let watched: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM titles WHERE imdb_id IN (SELECT imdb_id FROM watch_history)",
-    )
-    .fetch_all(pool)
-    .await?;
-    let mut excluded: HashSet<i64> = watched.into_iter().collect();
-    excluded.extend(rows.iter().map(|(id, _, _)| *id));
+    let states = watch_state::load(pool, None).await?;
+    let keyed: Vec<(i64, String)> =
+        sqlx::query_as("SELECT id, imdb_id FROM titles WHERE imdb_id IS NOT NULL")
+            .fetch_all(pool)
+            .await?;
+    let mut excluded: HashSet<i64> = keyed
+        .into_iter()
+        .filter(|(_, key)| states.get(key).is_some_and(|s| !s.to_watch()))
+        .map(|(id, _)| id)
+        .collect();
+    excluded.extend(rows.iter().filter(|r| r.1 <= DISLIKED_MAX).map(|r| r.0));
     let ratings = rows
         .into_iter()
         .map(|(title_id, rating, rated_at)| Rated {
@@ -717,6 +746,24 @@ mod tests {
         assert_eq!(r.ids, vec![4, 6]);
     }
 
+    /// A show rated 10 and still being watched ranks on its likeness to the other likes.
+    #[test]
+    fn a_rated_candidate_is_not_compared_with_itself() {
+        let x = vec![1.0, 0.0, 0.0];
+        let set = raw_set(vec![
+            (1, x.clone()),
+            (2, x.clone()),
+            (3, x),
+            (4, vec![0.0, 1.0, 0.0]),        // unlike every other like
+            (5, vec![0.15, 0.0, 0.988_686]), // a little like three of them
+        ]);
+        let ratings: Vec<Rated> = [1, 2, 3, 4]
+            .map(|id| rated(id, 10, "2026-01-01 00:00:00"))
+            .into();
+        // Matching itself would give 4 a quarter of 1.0, ahead of 5.
+        assert_eq!(rank(&set, &ratings, &[1, 2, 3].into()).ids, vec![5, 4]);
+    }
+
     #[test]
     fn ties_break_by_id() {
         let set = raw_set(vec![
@@ -787,7 +834,7 @@ mod service_tests {
     use super::*;
     use crate::db::{embeddings, init_pool, rated_titles, user_data};
     use crate::import::imdb_ratings::{RatedTitle, RatingImport};
-    use crate::models::TitleKind;
+    use crate::models::{TitleKind, WatchStatus};
     use crate::services::embeddings::EMBED_MODEL;
     use sqlx::SqlitePool;
 
@@ -847,10 +894,61 @@ mod service_tests {
         assert_eq!(svc.vector_builds(), 1);
 
         // Watching a title also invalidates the result.
-        user_data::set_watched(&pool, "tt4", true).await.unwrap();
+        watch_state::set_manual(&pool, "tt4", WatchStatus::Watched)
+            .await
+            .unwrap();
         let after_watch = svc.get(&pool).await.unwrap();
         assert_eq!(svc.computations(), 3);
         assert_eq!(after_watch.ids.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn what_is_left_to_watch_is_ranked_unless_disliked() {
+        let (pool, _dir) = fresh_pool().await;
+        seed_catalogue(&pool).await;
+        let id = |imdb: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>("SELECT id FROM titles WHERE imdb_id = ?")
+                    .bind(imdb)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+            }
+        };
+        let svc = ForYouService::new();
+        let tt1 = id("tt1").await;
+        assert!(!svc.get(&pool).await.unwrap().ids.contains(&tt1));
+
+        // Rated 9 and being watched again: back in.
+        watch_state::set_manual(&pool, "tt1", WatchStatus::InProgress)
+            .await
+            .unwrap();
+        assert!(svc.get(&pool).await.unwrap().ids.contains(&tt1));
+        // Finished again, within the same second.
+        watch_state::set_manual(&pool, "tt1", WatchStatus::Watched)
+            .await
+            .unwrap();
+        assert!(!svc.get(&pool).await.unwrap().ids.contains(&tt1));
+
+        // Watched, then an episode arrives: back in, and the cache notices.
+        let tt4 = id("tt4").await;
+        watch_state::set_manual(&pool, "tt4", WatchStatus::Watched)
+            .await
+            .unwrap();
+        assert!(!svc.get(&pool).await.unwrap().ids.contains(&tt4));
+        watch_state::record_streaming(&pool, &[("tt4".into(), i64::from(u32::MAX))])
+            .await
+            .unwrap();
+        assert!(svc.get(&pool).await.unwrap().ids.contains(&tt4));
+
+        // Disliked: out, even while in progress.
+        user_data::set_rating(&pool, "tt5", 4).await.unwrap();
+        watch_state::set_manual(&pool, "tt5", WatchStatus::InProgress)
+            .await
+            .unwrap();
+        let tt5 = id("tt5").await;
+        assert!(!svc.get(&pool).await.unwrap().ids.contains(&tt5));
     }
 
     /// A rated title outside the catalogue, not embedded yet.
