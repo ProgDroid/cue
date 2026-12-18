@@ -1,27 +1,27 @@
 ---
 name: cue-project-state
-description: "cue media-discovery app — current state (latest first: 2026-12-18 security dependency pass; 2026-12-17 live-verify pass + title_embeddings index fix; sort orders Phase 1 merged 2026-10-03, Phase 2 gates c cleared / b resolved / a,d open), build history, deferred follow-ups"
+description: "cue media-discovery app: current state (latest first), build history per feature with its gotchas, deferred follow-ups"
 metadata:
   node_type: memory
   type: project
   modified: 2026-12-17T21:07:26.136Z
 ---
 
-## Latest (2026-12-18) — security dependency pass, title_embeddings fix deployed
+## Latest (2026-12-18): For you reworked, all live on the server
 
-- **CI red does not mean no image:** the audit job is `continue-on-error` and the Trivy scan runs AFTER the push, so a failed "Build and publish" run may still have published `latest`. Read the failed step, and check the run at session start: the 2026-12-17 handoff missed a red one.
-- **Debian's fixes lag in the base image:** a fresh `bookworm-slim` build still had 18 fixable HIGH CVEs; only `apt-get upgrade` in the runtime stage cleared them, with `no-cache-filters: runtime` so the layer is never stale.
-- **Testing an upgrade locally:** build the image from `git -c core.autocrlf=false archive`, never from the Windows checkout (CRLF migrations change sqlx's checksums). Seed titles have no imdb_id, so rating/watched writes return 422 until some are set in the DB.
-- sqlx 0.9 needs `AssertSqlSafe` around built SQL strings. Rust is pinned to 1.100.1 in three places (rust-toolchain.toml, tests.yml, Dockerfile).
-- **For you learns from all ratings** (`rated_titles`, migration 0012, `7d1f944`); the real export was uploaded 2026-12-18 (706 ratings). Leaving soon DROPPED (no expiry data for UK Disney+/Crunchyroll). Public scores incl. AniList decide 25% of the ranking (`5c819b7`, `FOR_YOU_SCORE_SHARE`); numbers in `deferred-followups.md`, Sort orders (a).
-- **Measuring ranking changes:** copy the live DB to `data/`, hold out ratings 5-fold, compare AUC for 8+ against 5-or-less. Local `bge-small-en-v1.5` (fastembed) reproduces the live vectors' AUC, and IMDb's public datasets supply metadata without a key. Always count ratings outside the catalogue: only 293 of 695 match it.
-- **The user's own AniList scores sync nightly** (`4c49540`, env `ANILIST_USERNAME`, `user_ratings.source`): no login needed unless the profile is private; seasons averaged; IMDb/cue ratings win. When the user says "AniList ratings/scores", ask or check whether they mean their own or the public ones: this session read it wrong once.
-- IMDb has no API for personal ratings and forbids scraping; re-export is the only route.
-- `cue-eel.9`: deployed; the missing-embedding query fell from 20-71 s to 1.2 s. The first For you call after a 04:00 sync is still to be timed.
+How to ship, check the server, test upgrades and measure ranking: [[cue-ship-check-measure]].
+
+- **For you** learns from every rating: catalogue titles plus `rated_titles` (migration 0012, filled by the IMDb import and the AniList sync), which are never recommended. 25% of the ranking is the public score, AniList included (`FOR_YOU_SCORE_SHARE`). The user is happy with it as it is.
+- **The user's own AniList scores** sync every run (`ANILIST_USERNAME`, migration 0013, `user_ratings.source = 'anilist'`): no login unless the profile is private, seasons averaged, cue/IMDb ratings win. "AniList ratings" from the user can mean his own or the public ones: this session built the wrong one first, so check.
+- **IMDb:** no API for personal ratings and scraping is forbidden; re-export is the only route.
+- **Scores:** a source's 0 means unscored and is dropped in `merge`. AniList public scores are stored 0-10 and refresh weekly.
+- Also shipped: 32 RUSTSEC advisories cleared (actix-files 0.7, sqlx 0.9), Rust pinned in three places, compressed responses, Plex art resized by Plex's transcoder.
+- **Leaving soon is dropped:** MOTN has no expiry data for UK Disney+/Crunchyroll (Netflix as a control returned plenty).
+- **Open:** `cue-eel.9` closes when the first For you call after a 04:00 sync is fast; ask the user not to open it first. Next ideas are in `docs/parking-lot.md` (login; per-part AniList scores).
 
 ## 2026-12-17 — live-verify pass on the home deployment, For you slowness fixed
 
-- **Gates:** (c) request budget CLEARED (36/500 by Dec 17, ~66/month, delta only); (b) the 19.6 s first For you call was the CACHE-KEY query, not ranking (rank + vector build < 0.7 s), so no neighbour-list fallback; (a) cosine spread and (d) `expiring` curl still open, both need the user (DB copy / MOTN key on the server). Detail in `deferred-followups.md` → "Sort orders".
+- **Gates:** (c) request budget CLEARED (36/500 by Dec 17, ~66/month, delta only); (b) the 19.6 s first For you call was the CACHE-KEY query, not ranking (rank + vector build < 0.7 s), so no neighbour-list fallback; (a) cosine spread and (d) `expiring` curl still open, both need the user (DB copy / MOTN key on the server). **Both answered 2026-12-18.** Detail in `deferred-followups.md` → "Sort orders".
 - **Root cause, reusable:** in `title_embeddings`, `model`/`dims` sit after the 6 KB blob; any count/filter through the row walks overflow pages, 7-71 s on the server's cold cache. Fixed in `5d32c03` (migration 0011 covering index + `NOT IN` rewrite + query-plan test); rule now in CLAUDE.md. Bead `cue-eel.9` closes when a deployed build shows the first For you call fast.
 - **How to check the live server:** Portainer MCP gives container inspect, image labels (`org.opencontainers.image.revision` = deployed commit) and logs, GET only (a hook blocks POST, so no exec). Give curl `-m 30`: the first name lookup can be slow. **For any slowness, read the container log first:** sqlx logs a slow-statement warning with the SQL and elapsed time; it found this root cause in one call.
 - **Session-start trap:** the local checkout had been 40 commits behind origin since October (cloud sessions did the sort-orders work), and a backlog sweep filed beads from it. `git fetch` and read ahead/behind before auditing state.
@@ -32,7 +32,7 @@ metadata:
 ## 2026-10-03 — sort orders Phase 1 merged to main
 
 - **Shipped** (merge `0996e6a`): Relevance sort (auto-selected when an Ask/More-like/refine answer starts; restores the browse sort on clear — the old no-op "trending" was what kept answers in engine order); Trending = titles new in the last 30 days (stateless rule: `added_at` ≤30d AND <300 titles added within ±30 min, so seeds/bulk imports never count) → external rating; **For you** = top-k (k=5) plain-cosine neighbours among liked titles over mean-centred embeddings, rating-weighted, minus λ=0.5 × closest dislike, cached `ForYouService` + `GET /api/for-you`, needs ≥3 likes; MOTN request accounting (`motn.requests.YYYY-MM` counter in app_meta, 429 aborts the run, 3-day seed back-off only after seed pages were requested or on 429, per-country catalogs reuse 7d); `motn` block on `/api/sync/status` + Settings line; similar-titles strip now uses `/api/ask/similar`; MOTN `removed` changes drop only that service.
-- **Phase 2 is gated, not scheduled:** popularity tier for Trending (MOTN `order_by=popularity_1week`, top 60, every 3 days) only after ~2 weeks of real `requestsThisMonth` show headroom for a re-seed; **Leaving soon** (badge + filter from a `/changes?change_type=expiring` snapshot) only if a live request shows MOTN has *dated* UK Disney+/Crunchyroll expiries. Both checks + For you constant tuning (measure raw vs centred cosine spread) + recompute timing are listed in `docs/superpowers/deferred-followups.md` → "Sort orders (2026-10-03)", together with every deferred minor.
+- **Phase 2 is gated, not scheduled** (Leaving soon since dropped, 2026-12-18)**:** popularity tier for Trending (MOTN `order_by=popularity_1week`, top 60, every 3 days) only after ~2 weeks of real `requestsThisMonth` show headroom for a re-seed; **Leaving soon** (badge + filter from a `/changes?change_type=expiring` snapshot) only if a live request shows MOTN has *dated* UK Disney+/Crunchyroll expiries. Both checks + For you constant tuning (measure raw vs centred cosine spread) + recompute timing are listed in `docs/superpowers/deferred-followups.md` → "Sort orders (2026-10-03)", together with every deferred minor.
 - **Live checks need the homelab session** (the user's deployed instance); the cloud sandbox has no MOTN key and its egress blocks `api.movieofthenight.com` and `docs.movieofthenight.com`. For MOTN API facts use the OpenAPI spec at `raw.githubusercontent.com/movieofthenight/streaming-availability-api/main/openapi.yaml` (reachable).
 - Spec `docs/superpowers/specs/2026-10-02-cue-sort-orders-design.md` (4 revisions after red-team reviews in `docs/superpowers/reviews/`), plan `docs/superpowers/plans/2026-10-03-sort-orders-phase1.md`.
 
