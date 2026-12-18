@@ -260,6 +260,7 @@ const posterSrc = computed(() => `/api/titles/${props.title.id}/poster`)
 /* Half-filled disc */
 .progress-badge {
   background: linear-gradient(90deg, var(--accent, #f5c518) 50%, rgba(8, 9, 11, 0.62) 50%);
+  box-sizing: border-box;
   border: 2px solid var(--accent, #f5c518);
 }
 
