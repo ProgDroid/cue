@@ -1,12 +1,31 @@
 ---
 name: cue-project-state
-description: "cue media-discovery app — current state (latest first: sort orders Phase 1 merged 2026-10-03, Phase 2 gated on homelab checks), build history, deferred follow-ups"
-metadata: 
+description: "cue media-discovery app — current state (latest first: 2026-12-18 security dependency pass; 2026-12-17 live-verify pass + title_embeddings index fix; sort orders Phase 1 merged 2026-10-03, Phase 2 gates c cleared / b resolved / a,d open), build history, deferred follow-ups"
+metadata:
   node_type: memory
   type: project
+  modified: 2026-12-17T21:07:26.136Z
 ---
 
-## Latest (2026-10-03) — sort orders Phase 1 merged to main
+## Latest (2026-12-18) — security dependency pass, title_embeddings fix deployed
+
+- **CI red does not mean no image:** the audit job is `continue-on-error` and the Trivy scan runs AFTER the push, so a failed "Build and publish" run may still have published `latest`. Read the failed step, and check the run at session start: the 2026-12-17 handoff missed a red one.
+- **Debian's fixes lag in the base image:** a fresh `bookworm-slim` build still had 18 fixable HIGH CVEs; only `apt-get upgrade` in the runtime stage cleared them, with `no-cache-filters: runtime` so the layer is never stale.
+- **Testing an upgrade locally:** build the image from `git -c core.autocrlf=false archive`, never from the Windows checkout (CRLF migrations change sqlx's checksums). Seed titles have no imdb_id, so rating/watched writes return 422 until some are set in the DB.
+- sqlx 0.9 needs `AssertSqlSafe` around built SQL strings. Rust is pinned to 1.100.1 in three places (rust-toolchain.toml, tests.yml, Dockerfile).
+- `cue-eel.9`: deployed; the missing-embedding query fell from 20-71 s to 1.2 s. The first For you call after a 04:00 sync is still to be timed.
+
+## 2026-12-17 — live-verify pass on the home deployment, For you slowness fixed
+
+- **Gates:** (c) request budget CLEARED (36/500 by Dec 17, ~66/month, delta only); (b) the 19.6 s first For you call was the CACHE-KEY query, not ranking (rank + vector build < 0.7 s), so no neighbour-list fallback; (a) cosine spread and (d) `expiring` curl still open, both need the user (DB copy / MOTN key on the server). Detail in `deferred-followups.md` → "Sort orders".
+- **Root cause, reusable:** in `title_embeddings`, `model`/`dims` sit after the 6 KB blob; any count/filter through the row walks overflow pages, 7-71 s on the server's cold cache. Fixed in `5d32c03` (migration 0011 covering index + `NOT IN` rewrite + query-plan test); rule now in CLAUDE.md. Bead `cue-eel.9` closes when a deployed build shows the first For you call fast.
+- **How to check the live server:** Portainer MCP gives container inspect, image labels (`org.opencontainers.image.revision` = deployed commit) and logs, GET only (a hook blocks POST, so no exec). Give curl `-m 30`: the first name lookup can be slow. **For any slowness, read the container log first:** sqlx logs a slow-statement warning with the SQL and elapsed time; it found this root cause in one call.
+- **Session-start trap:** the local checkout had been 40 commits behind origin since October (cloud sessions did the sort-orders work), and a backlog sweep filed beads from it. `git fetch` and read ahead/behind before auditing state.
+- Live findings filed as beads: Initial D no AniList score (`cue-eel.10`), catalogue not gzip-compressed (`cue-eel.11`), Plex posters 1.28 MB full size (`cue-eel.12`). Back-nav scroll restore and the rating filter are unverified (Playwright MCP hung).
+
+**Why:** the next session needs the gate status and the server-access route without re-deriving them. **How to apply:** after the next deploy, confirm `cue-eel.9` from the log, then Phase 2 still waits only on gates (a) and (d).
+
+## 2026-10-03 — sort orders Phase 1 merged to main
 
 - **Shipped** (merge `0996e6a`): Relevance sort (auto-selected when an Ask/More-like/refine answer starts; restores the browse sort on clear — the old no-op "trending" was what kept answers in engine order); Trending = titles new in the last 30 days (stateless rule: `added_at` ≤30d AND <300 titles added within ±30 min, so seeds/bulk imports never count) → external rating; **For you** = top-k (k=5) plain-cosine neighbours among liked titles over mean-centred embeddings, rating-weighted, minus λ=0.5 × closest dislike, cached `ForYouService` + `GET /api/for-you`, needs ≥3 likes; MOTN request accounting (`motn.requests.YYYY-MM` counter in app_meta, 429 aborts the run, 3-day seed back-off only after seed pages were requested or on 429, per-country catalogs reuse 7d); `motn` block on `/api/sync/status` + Settings line; similar-titles strip now uses `/api/ask/similar`; MOTN `removed` changes drop only that service.
 - **Phase 2 is gated, not scheduled:** popularity tier for Trending (MOTN `order_by=popularity_1week`, top 60, every 3 days) only after ~2 weeks of real `requestsThisMonth` show headroom for a re-seed; **Leaving soon** (badge + filter from a `/changes?change_type=expiring` snapshot) only if a live request shows MOTN has *dated* UK Disney+/Crunchyroll expiries. Both checks + For you constant tuning (measure raw vs centred cosine spread) + recompute timing are listed in `docs/superpowers/deferred-followups.md` → "Sort orders (2026-10-03)", together with every deferred minor.
