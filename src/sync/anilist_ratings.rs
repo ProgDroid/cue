@@ -1,0 +1,276 @@
+//! The user's own `AniList` scores, read from their list and stored next to their
+//! other ratings. `AniList` scores each season; cue rates the whole show, so the
+//! scores of one `IMDb` title are averaged.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::Deserialize;
+use sqlx::SqlitePool;
+
+use super::anilist::{load_map, AnimeIdMap, ANILIST_URL, REQUEST_GAP};
+use crate::db::user_data;
+use crate::import::imdb_ratings::RatedTitle;
+use crate::models::TitleKind;
+use crate::services::embeddings::{backfill_rated, Embedder};
+
+/// One rating derived from the list, keyed like `user_ratings.imdb_id`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SyncedRating {
+    /// The `IMDb` id, or `anilist:<id>` for an entry that has none.
+    pub key: String,
+    pub rating: i64,
+    /// Unix time of the latest change to any of its entries.
+    pub updated_at: i64,
+    pub title: RatedTitle,
+}
+
+const LIST_QUERY: &str = "query($user:String,$chunk:Int){MediaListCollection(userName:$user,\
+type:ANIME,status_not:PLANNING,chunk:$chunk,perChunk:500){hasNextChunk lists{entries{\
+score(format:POINT_100) updatedAt media{id format startDate{year} genres \
+title{english romaji}}}}}}";
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Entry {
+    score: f64,
+    updated_at: Option<i64>,
+    media: Media,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Media {
+    id: i64,
+    format: Option<String>,
+    start_date: Option<StartDate>,
+    #[serde(default)]
+    genres: Vec<String>,
+    title: Names,
+}
+
+#[derive(Debug, Deserialize)]
+struct StartDate {
+    year: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Names {
+    english: Option<String>,
+    romaji: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Resp {
+    data: Option<RespData>,
+    #[serde(default)]
+    errors: Vec<RespError>,
+}
+
+#[derive(Deserialize)]
+struct RespError {
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct RespData {
+    #[serde(rename = "MediaListCollection")]
+    collection: Option<Collection>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Collection {
+    has_next_chunk: Option<bool>,
+    lists: Vec<List>,
+}
+
+#[derive(Deserialize)]
+struct List {
+    entries: Vec<Entry>,
+}
+
+/// Parse one chunk into its entries and whether more follow.
+fn parse_chunk(body: &str) -> anyhow::Result<(Vec<Entry>, bool)> {
+    let r: Resp = serde_json::from_str(body)?;
+    let Some(c) = r.data.and_then(|d| d.collection) else {
+        let why: Vec<String> = r.errors.into_iter().map(|e| e.message).collect();
+        anyhow::bail!("AniList returned no list: {}", why.join("; "));
+    };
+    let more = c.has_next_chunk.unwrap_or(false);
+    Ok((c.lists.into_iter().flat_map(|l| l.entries).collect(), more))
+}
+
+/// Average the scored entries of each title. An entry on several lists counts once.
+fn combine(entries: Vec<Entry>, map: &AnimeIdMap) -> Vec<SyncedRating> {
+    // By AniList id, which drops repeats; 0 means unscored.
+    let scored: BTreeMap<i64, Entry> = entries
+        .into_iter()
+        .filter(|e| e.score > 0.0)
+        .map(|e| (e.media.id, e))
+        .collect();
+    let mut groups: BTreeMap<String, Vec<Entry>> = BTreeMap::new();
+    for (id, e) in scored {
+        let key = map
+            .imdb_of(id)
+            .map_or_else(|| format!("anilist:{id}"), str::to_string);
+        groups.entry(key).or_default().push(e);
+    }
+    groups
+        .into_iter()
+        .filter_map(|(key, group)| {
+            #[allow(clippy::cast_precision_loss)] // a handful of seasons
+            let mean = group.iter().map(|e| e.score).sum::<f64>() / group.len() as f64;
+            #[allow(clippy::cast_possible_truncation)] // clamped to 1..=10
+            let rating = (mean / 10.0).round().clamp(1.0, 10.0) as i64;
+            let updated_at = group.iter().filter_map(|e| e.updated_at).max().unwrap_or(0);
+            // The first season describes the show best.
+            let first = group.into_iter().min_by_key(|e| e.media.year())?;
+            Some(SyncedRating {
+                key,
+                rating,
+                updated_at,
+                title: first.media.describe()?,
+            })
+        })
+        .collect()
+}
+
+impl Media {
+    fn year(&self) -> i64 {
+        self.start_date
+            .as_ref()
+            .and_then(|d| d.year)
+            .unwrap_or(i64::MAX)
+    }
+
+    /// `None` for an entry with no title or year, which nothing could match.
+    fn describe(self) -> Option<RatedTitle> {
+        Some(RatedTitle {
+            year: self.start_date.as_ref().and_then(|d| d.year)?,
+            title: self.title.english.or(self.title.romaji)?,
+            kind: if self.format.as_deref() == Some("MOVIE") {
+                TitleKind::Movie
+            } else {
+                TitleKind::Series
+            },
+            genres: self.genres.join(", "),
+        })
+    }
+}
+
+async fn fetch_list(client: &reqwest::Client, user: &str) -> anyhow::Result<Vec<Entry>> {
+    let mut all = Vec::new();
+    for chunk in 1.. {
+        if chunk > 1 {
+            tokio::time::sleep(REQUEST_GAP).await;
+        }
+        let body = serde_json::json!({
+            "query": LIST_QUERY,
+            "variables": { "user": user, "chunk": chunk },
+        });
+        // Not error_for_status: a private or unknown user is a 404 whose body says so.
+        let resp = client.post(ANILIST_URL).json(&body).send().await?;
+        let (entries, more) = parse_chunk(&resp.text().await?)?;
+        all.extend(entries);
+        if !more {
+            break;
+        }
+    }
+    Ok(all)
+}
+
+/// Sync the scores on `user`'s `AniList` list into `user_ratings`, and embed the titles
+/// outside the catalogue so For you learns from them. Returns how many are stored.
+///
+/// # Errors
+/// Returns an error, leaving the stored ratings alone, if the list or the id map
+/// cannot be fetched, or holds no scores at all.
+pub async fn sync(
+    pool: &SqlitePool,
+    data_dir: &Path,
+    user: &str,
+    embedder: Option<&dyn Embedder>,
+) -> anyhow::Result<usize> {
+    std::fs::create_dir_all(data_dir)?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()?;
+    let map = load_map(&client, &data_dir.join("anime-list-full.json")).await?;
+    let ratings = combine(fetch_list(&client, user).await?, &map);
+    anyhow::ensure!(!ratings.is_empty(), "the AniList list has no scores");
+    let stored = user_data::replace_anilist_ratings(pool, &ratings).await?;
+    if let Some(embedder) = embedder {
+        backfill_rated(pool, embedder).await?;
+    }
+    Ok(stored)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIST: &str = r#"{"data":{"MediaListCollection":{"hasNextChunk":false,"lists":[
+      {"entries":[
+        {"score":100,"updatedAt":50,"media":{"id":1,"format":"TV","startDate":{"year":2012},"genres":["Action","Drama"],"title":{"english":"Show","romaji":"Shou"}}},
+        {"score":70,"updatedAt":90,"media":{"id":2,"format":"TV","startDate":{"year":2014},"genres":["Action"],"title":{"english":"Show 2","romaji":"Shou 2"}}},
+        {"score":0,"updatedAt":99,"media":{"id":3,"format":"TV","startDate":{"year":2016},"genres":[],"title":{"english":"Show 3","romaji":null}}},
+        {"score":85,"updatedAt":10,"media":{"id":4,"format":"MOVIE","startDate":{"year":2001},"genres":["Fantasy"],"title":{"english":null,"romaji":"Eiga"}}}]},
+      {"entries":[
+        {"score":70,"updatedAt":90,"media":{"id":2,"format":"TV","startDate":{"year":2014},"genres":["Action"],"title":{"english":"Show 2","romaji":"Shou 2"}}}]}
+    ]}}}"#;
+
+    fn map() -> AnimeIdMap {
+        AnimeIdMap::parse(
+            r#"[{"anilist_id":1,"imdb_id":["tt1"]},{"anilist_id":2,"imdb_id":["tt1"]},
+                {"anilist_id":3,"imdb_id":["tt1"]},{"anilist_id":4}]"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn seasons_average_and_unscored_or_repeated_entries_do_not_count() {
+        let (entries, more) = parse_chunk(LIST).unwrap();
+        assert!(!more);
+        let title = |title: &str, year, kind, genres: &str| RatedTitle {
+            title: title.into(),
+            year,
+            kind,
+            genres: genres.into(),
+        };
+        assert_eq!(
+            combine(entries, &map()),
+            vec![
+                SyncedRating {
+                    key: "anilist:4".into(),
+                    rating: 9, // 8.5 rounds up
+                    updated_at: 10,
+                    title: title("Eiga", 2001, TitleKind::Movie, "Fantasy"),
+                },
+                SyncedRating {
+                    key: "tt1".into(),
+                    rating: 9, // (100 + 70) / 2, once each
+                    updated_at: 90,
+                    // Described by its first season.
+                    title: title("Show", 2012, TitleKind::Series, "Action, Drama"),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_lowest_scores_stay_on_cues_scale() {
+        let (mut entries, _) = parse_chunk(LIST).unwrap();
+        entries.truncate(1);
+        entries[0].score = 3.0;
+        assert_eq!(combine(entries, &map())[0].rating, 1);
+    }
+
+    #[test]
+    fn an_error_or_private_list_is_an_error_not_an_empty_list() {
+        let body = r#"{"errors":[{"message":"Private User","status":404}],"data":{"MediaListCollection":null}}"#;
+        let err = parse_chunk(body).unwrap_err().to_string();
+        assert!(err.contains("Private User"), "{err}");
+        assert!(parse_chunk("<html>").is_err());
+    }
+}

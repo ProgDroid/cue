@@ -4,6 +4,7 @@ use sqlx::SqlitePool;
 
 use crate::db::rated_titles;
 use crate::import::imdb_ratings::RatingImport;
+use crate::sync::anilist_ratings::SyncedRating;
 use crate::sync::WatchRecord;
 
 /// Outcome of resolving a numeric title id to its `imdb_id` write key (D6).
@@ -36,7 +37,8 @@ pub async fn resolve_key(pool: &SqlitePool, title_id: i64) -> anyhow::Result<Key
 pub async fn set_rating(pool: &SqlitePool, key: &str, rating: i64) -> anyhow::Result<()> {
     sqlx::query(
         "INSERT INTO user_ratings (imdb_id, rating) VALUES (?, ?)
-         ON CONFLICT(imdb_id) DO UPDATE SET rating = excluded.rating, rated_at = datetime('now')",
+         ON CONFLICT(imdb_id) DO UPDATE SET rating = excluded.rating, rated_at = datetime('now'),
+             source = 'user'",
     )
     .bind(key)
     .bind(rating)
@@ -111,7 +113,8 @@ pub async fn import_ratings(
              VALUES (?, ?, COALESCE(?, datetime('now')))
              ON CONFLICT(imdb_id) DO UPDATE SET
                  rating = excluded.rating,
-                 rated_at = excluded.rated_at",
+                 rated_at = excluded.rated_at,
+                 source = 'user'",
         )
         .bind(&row.imdb_id)
         .bind(row.rating)
@@ -142,6 +145,39 @@ pub async fn import_ratings(
         imported: rows.len(),
         matched,
     })
+}
+
+/// Replace the ratings that came from the user's `AniList` list with `rows`, in one
+/// transaction. A rating made in cue or imported from `IMDb` always wins. Returns how
+/// many ratings now come from `AniList`.
+///
+/// # Errors
+/// Returns an error if any query or the transaction fails.
+pub async fn replace_anilist_ratings(
+    pool: &SqlitePool,
+    rows: &[SyncedRating],
+) -> anyhow::Result<usize> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM user_ratings WHERE source = 'anilist'")
+        .execute(&mut *tx)
+        .await?;
+    let mut stored = 0;
+    for r in rows {
+        let done = sqlx::query(
+            "INSERT INTO user_ratings (imdb_id, rating, rated_at, source)
+             VALUES (?, ?, datetime(?, 'unixepoch'), 'anilist')
+             ON CONFLICT(imdb_id) DO NOTHING",
+        )
+        .bind(&r.key)
+        .bind(r.rating)
+        .bind(r.updated_at)
+        .execute(&mut *tx)
+        .await?;
+        stored += usize::try_from(done.rows_affected())?;
+        rated_titles::insert_if_absent(&mut tx, &r.key, &r.title).await?;
+    }
+    tx.commit().await?;
+    Ok(stored)
 }
 
 /// Replace all `watch_history` rows of a given `source` with `records`,
@@ -381,6 +417,104 @@ mod tests {
                 .await
                 .unwrap();
         assert_ne!(nodate, "");
+    }
+
+    fn synced(key: &str, rating: i64) -> SyncedRating {
+        SyncedRating {
+            key: key.into(),
+            rating,
+            updated_at: 1_600_000_000,
+            title: crate::import::imdb_ratings::RatedTitle {
+                title: key.into(),
+                year: 2012,
+                kind: crate::models::TitleKind::Series,
+                genres: "Action".into(),
+            },
+        }
+    }
+
+    async fn ratings(pool: &SqlitePool) -> Vec<(String, i64, String)> {
+        sqlx::query_as("SELECT imdb_id, rating, source FROM user_ratings ORDER BY imdb_id")
+            .fetch_all(pool)
+            .await
+            .unwrap()
+    }
+
+    fn row(key: &str, rating: i64, source: &str) -> (String, i64, String) {
+        (key.into(), rating, source.into())
+    }
+
+    #[tokio::test]
+    async fn anilist_ratings_are_replaced_but_never_override_the_users_own() {
+        let (pool, _dir) = fresh_pool().await;
+        set_rating(&pool, "tt1", 4).await.unwrap();
+        let n = replace_anilist_ratings(
+            &pool,
+            &[synced("tt1", 9), synced("tt2", 8), synced("tt3", 7)],
+        )
+        .await
+        .unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(
+            ratings(&pool).await,
+            vec![
+                row("tt1", 4, "user"),
+                row("tt2", 8, "anilist"),
+                row("tt3", 7, "anilist")
+            ]
+        );
+
+        // tt3 left the list and tt2 was rescored.
+        replace_anilist_ratings(&pool, &[synced("tt1", 9), synced("tt2", 6)])
+            .await
+            .unwrap();
+        assert_eq!(
+            ratings(&pool).await,
+            vec![row("tt1", 4, "user"), row("tt2", 6, "anilist")]
+        );
+    }
+
+    #[tokio::test]
+    async fn rating_or_importing_takes_over_an_anilist_rating() {
+        use crate::import::imdb_ratings::RatingImport;
+        let (pool, _dir) = fresh_pool().await;
+        replace_anilist_ratings(&pool, &[synced("tt1", 9), synced("tt2", 9)])
+            .await
+            .unwrap();
+        set_rating(&pool, "tt1", 5).await.unwrap();
+        let import = RatingImport {
+            imdb_id: "tt2".into(),
+            rating: 6,
+            rated_at: None,
+            title: None,
+        };
+        import_ratings(&pool, &[import]).await.unwrap();
+        replace_anilist_ratings(&pool, &[synced("tt1", 9), synced("tt2", 9)])
+            .await
+            .unwrap();
+        assert_eq!(
+            ratings(&pool).await,
+            vec![row("tt1", 5, "user"), row("tt2", 6, "user")]
+        );
+    }
+
+    #[tokio::test]
+    async fn anilist_titles_outside_the_catalogue_are_described_for_for_you() {
+        use crate::db::rated_titles::{missing_for_model, set_vector};
+        let (pool, _dir) = fresh_pool().await;
+        insert_title(&pool, Some("tt1")).await;
+        let rows = [synced("tt1", 9), synced("anilist:4", 9)];
+        replace_anilist_ratings(&pool, &rows).await.unwrap();
+        let missing = missing_for_model(&pool, "m").await.unwrap();
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].title, "anilist:4");
+
+        // The next night must not embed it again, nor replace what IMDb said of it.
+        set_vector(&pool, missing[0].id, &[1.0], "m").await.unwrap();
+        let mut renamed = synced("anilist:4", 9);
+        renamed.title.title = "Other".into();
+        replace_anilist_ratings(&pool, &[renamed]).await.unwrap();
+        assert!(missing_for_model(&pool, "m").await.unwrap().is_empty());
     }
 
     #[tokio::test]

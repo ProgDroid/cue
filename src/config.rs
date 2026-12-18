@@ -15,6 +15,9 @@ pub struct Config {
     pub plex_web_url: Option<String>,
     pub region: Option<String>,
     pub sync_cron: Option<String>,
+    /// `AniList` user whose own scores are synced; the list must be readable without
+    /// a login.
+    pub anilist_username: Option<String>,
 }
 
 impl Config {
@@ -34,6 +37,9 @@ impl Config {
             plex_web_url: get("PLEX_WEB_URL").or_else(|| get("PLEX_URL")),
             region: get("REGION"),
             sync_cron: get("SYNC_CRON"),
+            anilist_username: get("ANILIST_USERNAME")
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty()),
         }
     }
 
@@ -117,6 +123,14 @@ mod tests {
         let cfg = Config::load(getter(m));
         assert_eq!(cfg.bind_addr, "0.0.0.0:9000");
         assert_eq!(cfg.anthropic_api_key.as_deref(), Some("sk-test"));
+    }
+
+    #[test]
+    fn a_blank_anilist_username_means_unset() {
+        let user =
+            |v| Config::load(getter(HashMap::from([("ANILIST_USERNAME", v)]))).anilist_username;
+        assert_eq!(user(" someone ").as_deref(), Some("someone"));
+        assert_eq!(user("  "), None);
     }
 
     #[test]

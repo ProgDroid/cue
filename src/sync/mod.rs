@@ -12,6 +12,7 @@ use crate::models::{Service, TitleKind};
 use crate::services::embeddings::{backfill, Embedder};
 
 pub mod anilist;
+pub mod anilist_ratings;
 pub mod merge;
 pub mod motn;
 pub mod plex;
@@ -244,6 +245,7 @@ pub struct SyncRunner {
     sources: Vec<Arc<dyn CatalogueSource>>,
     embedder: Option<Arc<dyn Embedder>>,
     anilist_dir: Option<std::path::PathBuf>,
+    anilist_user: Option<String>,
     running: AtomicBool,
 }
 
@@ -254,12 +256,14 @@ impl SyncRunner {
         sources: Vec<Arc<dyn CatalogueSource>>,
         embedder: Option<Arc<dyn Embedder>>,
         anilist_dir: Option<std::path::PathBuf>,
+        anilist_user: Option<String>,
     ) -> Arc<Self> {
         Arc::new(Self {
             pool,
             sources,
             embedder,
             anilist_dir,
+            anilist_user,
             running: AtomicBool::new(false),
         })
     }
@@ -293,6 +297,14 @@ impl SyncRunner {
             if let Some(dir) = me.anilist_dir.clone() {
                 if let Err(e) = anilist::enrich(&me.pool, &dir).await {
                     tracing::error!("anilist enrich failed: {e:#}");
+                }
+                if let Some(user) = &me.anilist_user {
+                    match anilist_ratings::sync(&me.pool, &dir, user, embedder).await {
+                        Ok(n) => tracing::info!("anilist: {n} ratings from the user's list"),
+                        Err(e) => {
+                            tracing::error!("anilist ratings sync failed, keeping the old: {e:#}");
+                        }
+                    }
                 }
             }
             me.running.store(false, Ordering::Release);
@@ -709,7 +721,7 @@ mod orchestrator_tests {
         let (p, _dir) = pool().await;
         let gate = Arc::new(AtomicBool::new(false));
         let src = Arc::new(BlockingSource { gate: gate.clone() }) as Arc<dyn CatalogueSource>;
-        let runner = SyncRunner::new(p, vec![src], None, None);
+        let runner = SyncRunner::new(p, vec![src], None, None, None);
 
         // First start is accepted; its fetch() now blocks on the gate.
         assert!(runner.try_start(), "first start accepted");

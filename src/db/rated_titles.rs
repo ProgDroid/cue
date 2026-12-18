@@ -42,6 +42,30 @@ pub async fn upsert(
     Ok(())
 }
 
+/// Insert one title unless it is already known, so that a source with a thinner
+/// description never replaces (and re-embeds) what the `IMDb` export said.
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn insert_if_absent(
+    conn: &mut sqlx::SqliteConnection,
+    key: &str,
+    t: &RatedTitle,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO rated_titles (imdb_id, title, year, type, genres) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(imdb_id) DO NOTHING",
+    )
+    .bind(key)
+    .bind(&t.title)
+    .bind(t.year)
+    .bind(t.kind.as_str())
+    .bind(&t.genres)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// Rated titles outside the catalogue with no vector for `model`.
 ///
 /// # Errors

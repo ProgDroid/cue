@@ -25,6 +25,8 @@ pub struct AnimeIdMap {
     imdb: HashMap<String, i64>,
     tmdb_tv: HashMap<String, i64>,
     tmdb_movie: HashMap<String, i64>,
+    /// The other direction, where several `AniList` ids sharing one `IMDb` id is fine.
+    imdb_by_anilist: HashMap<i64, String>,
 }
 
 /// Keep only keys that map to exactly one `AniList` id; drop ambiguous keys.
@@ -48,6 +50,7 @@ impl AnimeIdMap {
         let mut imdb: HashMap<String, HashSet<i64>> = HashMap::new();
         let mut tmdb_tv: HashMap<String, HashSet<i64>> = HashMap::new();
         let mut tmdb_movie: HashMap<String, HashSet<i64>> = HashMap::new();
+        let mut imdb_by_anilist: HashMap<i64, String> = HashMap::new();
         for e in entries {
             let Some(anilist) = e.get("anilist_id").and_then(serde_json::Value::as_i64) else {
                 continue;
@@ -55,11 +58,15 @@ impl AnimeIdMap {
             match e.get("imdb_id") {
                 Some(serde_json::Value::String(s)) => {
                     imdb.entry(s.clone()).or_default().insert(anilist);
+                    imdb_by_anilist.entry(anilist).or_insert_with(|| s.clone());
                 }
                 Some(serde_json::Value::Array(a)) => {
                     for v in a {
                         if let Some(s) = v.as_str() {
                             imdb.entry(s.to_string()).or_default().insert(anilist);
+                            imdb_by_anilist
+                                .entry(anilist)
+                                .or_insert_with(|| s.to_string());
                         }
                     }
                 }
@@ -82,7 +89,14 @@ impl AnimeIdMap {
             imdb: unambiguous(imdb),
             tmdb_tv: unambiguous(tmdb_tv),
             tmdb_movie: unambiguous(tmdb_movie),
+            imdb_by_anilist,
         })
+    }
+
+    /// The `IMDb` id of the title an `AniList` entry belongs to.
+    #[must_use]
+    pub fn imdb_of(&self, anilist_id: i64) -> Option<&str> {
+        self.imdb_by_anilist.get(&anilist_id).map(String::as_str)
     }
 
     /// Resolve a title's `AniList` id from its external ids (imdb wins). cue's
@@ -114,7 +128,7 @@ impl AnimeIdMap {
     }
 }
 
-const ANILIST_URL: &str = "https://graphql.anilist.co";
+pub(super) const ANILIST_URL: &str = "https://graphql.anilist.co";
 const SCORES_QUERY: &str =
     "query($ids:[Int]){Page(perPage:50){media(id_in:$ids,type:ANIME){id averageScore}}}";
 
@@ -210,9 +224,9 @@ const REFRESHED_AT: &str = "anilist.refreshed_at";
 /// Scores drift while a show airs; a week keeps them current for ~25 requests.
 const REFRESH_SECS: i64 = 7 * 24 * 60 * 60;
 /// `AniList` allows 30 requests a minute when degraded, 90 normally.
-const REQUEST_GAP: std::time::Duration = std::time::Duration::from_secs(2);
+pub(super) const REQUEST_GAP: std::time::Duration = std::time::Duration::from_secs(2);
 
-async fn load_map(client: &reqwest::Client, path: &Path) -> anyhow::Result<AnimeIdMap> {
+pub(super) async fn load_map(client: &reqwest::Client, path: &Path) -> anyhow::Result<AnimeIdMap> {
     let fresh = std::fs::metadata(path)
         .ok()
         .and_then(|m| m.modified().ok())
