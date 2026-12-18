@@ -1,17 +1,16 @@
 # NEXT
 
 ## Where we are
-Everything planned is built, including the October sort orders (Relevance, Trending,
-For you). Since 18 December the server runs the "For you" speed fix and a security update
-(32 known vulnerabilities cleared in the Rust libraries, 18 in the Docker image).
-Measured on your real ratings, "For you" finds the kind of title you watch but barely
-knows which ones you would like. Adding public scores to it should help: your call.
+Everything planned is built. "For you" can now learn from all 695 of your IMDb ratings,
+not just the 293 for titles on your services. That and a fix for wrong scores are
+published but not on the server yet. "Leaving soon" is dropped: the streaming catalogue
+has no leaving dates for Disney+ or Crunchyroll.
 
 ## How to run
 - Backend tests: `cargo test`. Lint gate: `cargo clippy --all-targets -- -D warnings`.
 - Frontend tests: `cd frontend && npm test`; build with `npm run build`.
 - Server: pull `ghcr.io/progdroid/cue:latest` and restart the compose stack. This update
-  has no database changes.
+  adds one small database table on start-up (migration 0012).
 
 ## How it behaves
 The catalogue loads all ~5,600 titles in well under a second. A title opens a detail
@@ -19,7 +18,9 @@ view with description, cast, ratings and "Watch on" buttons that open Disney+,
 Crunchyroll or your Plex web app on that title. Ratings and watched marks stick.
 
 ## Try this
-- Check your ratings and watched marks are still there after the update.
+- Pull the new image and restart. Then export your ratings from IMDb (Your Ratings page,
+  desktop site) and upload the CSV in Settings. "For you" only improves after that.
+- Open "For you" before and after the upload: is the new list more to your taste?
 - After the next 04:00 sync, open "For you" (the
   sort menu). It should appear in about a second, not twenty.
 - Go to Settings: the sync status card should also load straight away.
@@ -29,7 +30,8 @@ Crunchyroll or your Plex web app on that title. Ratings and watched marks stick.
 ## Things you might notice
 - Initial D shows no AniList score (known, in the backlog).
 - Plex posters can load slower than streaming ones: they are sent at full size.
-- About 400 streaming titles show a score of 0: it means "no score" (to be fixed).
+- About 400 titles show a score of 0 until the first sync after the update, then no score
+  or their AniList score.
 - AniList scores are fetched once and not refreshed (on purpose, for now).
 - There is no login: anyone who can reach the server can use it.
 
@@ -37,22 +39,12 @@ Crunchyroll or your Plex web app on that title. Ratings and watched marks stick.
 - "For you" is still slow on the first open after a sync.
 - Back from a title does not return you to the same place in the grid.
 - The rating filter misbehaves.
-- Anything looks different after the security update.
+- "For you" gets worse after you upload your ratings, or the upload fails.
 
 ## Housekeeping
-- Decide how to improve "For you": learn from the 402 ratings it ignores (titles not on
-  your services), weigh public scores, or both.
-- The "Leaving soon" check came back empty, but it leaves out titles with no exact date.
-  Run this on the server and paste me the result (2 of the 500 monthly requests):
-  ```sh
-  KEY=$(docker exec cue printenv MOTN_API_KEY)
-  for c in disney,crunchyroll netflix; do
-    curl -s -H "X-API-Key: $KEY" "https://api.movieofthenight.com/v4/changes?country=gb&catalogs=$c&change_type=expiring&item_type=show&include_unknown_dates=true" -o /tmp/motn-$c.json
-    jq -c --arg c "$c" '{c: $c, n: (.changes|length), dated: ([.changes[]|select(.timestamp)]|length), hasMore}' /tmp/motn-$c.json
-  done
-  ```
-- To test the IMDb import for real, export your ratings from IMDb and upload the CSV in
-  Settings.
+- After a few days with the new "For you", decide whether public scores should count for
+  25% of it (recommended; 50% drifts towards whatever is popular).
+- When you rate more on IMDb, export and upload again. IMDb offers no automatic way.
 
 ## Known rough edges
 - The catalogue response is not compressed (1.4 MB per load).
