@@ -103,6 +103,9 @@ pub fn merge(fetched: Vec<FetchedTitle>) -> Vec<MergedTitle> {
             &f.title,
             f.year.unwrap_or(0),
         );
+        // Sources send 0 for "no score yet"; stored, it would sort last as a real score
+        // and mask the other source's or AniList's.
+        let score = f.score.filter(|s| *s > 0.0);
         // `f.genres` is only used here, so move it in rather than clone.
         raw_genres.entry(key.clone()).or_default().extend(f.genres);
         if let Some(existing) = by_key.get_mut(&key) {
@@ -119,7 +122,7 @@ pub fn merge(fetched: Vec<FetchedTitle>) -> Vec<MergedTitle> {
             existing.imdb_id = existing.imdb_id.take().or(f.imdb_id);
             existing.tmdb_id = existing.tmdb_id.take().or(f.tmdb_id);
             existing.plex_guid = existing.plex_guid.take().or(f.plex_guid);
-            existing.score = existing.score.or(f.score);
+            existing.score = existing.score.or(score);
             if existing.description.is_empty() {
                 existing.description = f.description.unwrap_or_default();
             }
@@ -145,7 +148,7 @@ pub fn merge(fetched: Vec<FetchedTitle>) -> Vec<MergedTitle> {
                     title: f.title,
                     year: f.year.unwrap_or(0),
                     kind: f.kind,
-                    score: f.score,
+                    score,
                     length: f.length.unwrap_or_default(),
                     description: f.description.unwrap_or_default(),
                     genres: Vec::new(),
@@ -332,6 +335,18 @@ mod tests {
             poster: None,
             backdrop: None,
         }
+    }
+
+    #[test]
+    fn a_zero_score_means_unscored() {
+        let scored = |score| FetchedTitle {
+            score,
+            ..ft(Some("tt1"), TitleKind::Movie, vec![], vec![])
+        };
+        assert_eq!(merge(vec![scored(Some(0.0))])[0].score, None);
+        // ...and never masks a real score from another source.
+        let out = merge(vec![scored(Some(0.0)), scored(Some(7.5))]);
+        assert_eq!(out[0].score, Some(7.5));
     }
 
     #[test]

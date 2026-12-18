@@ -57,11 +57,11 @@ describe('catalogue store', () => {
     expect(s.visibleTitles.map(x => x.id).at(-1)).toBe(4) // null imdb last
   })
 
-  it('sort=rating ranks an AniList-only title by its normalised score, not last', () => {
+  it('sort=rating ranks an AniList-only title by its score, not last', () => {
     const s = useCatalogueStore()
     s.catalogue = [
       t({ id: 1, title: 'Movie6', score: 6.0, anilistScore: null }),
-      t({ id: 2, title: 'AnimeAL90', score: null, anilistScore: 90 }), // → 9.0
+      t({ id: 2, title: 'AnimeAL90', score: null, anilistScore: 9.0 }),
     ]
     s.setSort('rating')
     expect(s.visibleTitles.map(x => x.id)).toEqual([2, 1]) // 9.0 before 6.0
@@ -89,9 +89,9 @@ describe('catalogue store', () => {
     expect(s.ratings[5]).toBe(7)
   })
 
-  it('externalRating prefers score, falls back to anilistScore/10, else null', () => {
-    expect(externalRating(t({ score: 8.5, anilistScore: 70 }))).toBe(8.5)
-    expect(externalRating(t({ score: null, anilistScore: 85 }))).toBe(8.5)
+  it('externalRating prefers score, falls back to anilistScore (already 0-10), else null', () => {
+    expect(externalRating(t({ score: 8.5, anilistScore: 7.0 }))).toBe(8.5)
+    expect(externalRating(t({ score: null, anilistScore: 8.5 }))).toBe(8.5)
     expect(externalRating(t({ score: null, anilistScore: null }))).toBeNull()
   })
 
@@ -108,9 +108,9 @@ describe('catalogue store', () => {
     expect(s.visibleTitles.map(x => x.id).sort()).toEqual([1, 2, 3]) // id 4 dropped
   })
 
-  it('minRating compares AniList titles on the normalised 0-10 scale', () => {
+  it('minRating compares AniList titles on the 0-10 scale', () => {
     const s = useCatalogueStore()
-    s.catalogue = [t({ id: 10, title: 'AL85', score: null, anilistScore: 85 })]
+    s.catalogue = [t({ id: 10, title: 'AL85', score: null, anilistScore: 8.5 })]
     s.setMinRating(8)
     expect(s.visibleTitles.map(x => x.id)).toEqual([10]) // 8.5 >= 8
     s.setMinRating(9)

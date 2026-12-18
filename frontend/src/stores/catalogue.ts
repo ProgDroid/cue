@@ -8,9 +8,7 @@ import { setRating as apiSetRating, clearRating as apiClearRating, setWatched as
 
 /** Unified best-available external rating on a 0–10 scale, or null if none. */
 export function externalRating(t: Title): number | null {
-  if (t.score != null) return t.score
-  if (t.anilistScore != null) return t.anilistScore / 10
-  return null
+  return t.score ?? t.anilistScore
 }
 
 type Status = 'idle' | 'loading' | 'ready' | 'error'

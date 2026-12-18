@@ -49,7 +49,7 @@ describe('trending order', () => {
       t({ id: 3, newSince: 100, score: 1 }),
       t({ id: 4, newSince: 200 }),
       t({ id: 5, score: 9 }),
-      t({ id: 6, anilistScore: 70 }), // 7.0
+      t({ id: 6, anilistScore: 7.0 }),
       t({ id: 7, score: 5 }),
     ]
     expect(s.sort).toBe('trending')
