@@ -1,10 +1,10 @@
 import { defineStore } from 'pinia'
 import { markRaw } from 'vue'
-import type { ServiceKey, Title, TitleKind, ThreadStep, AskResult } from '@/types'
+import type { ServiceKey, Title, TitleKind, ThreadStep, AskResult, WatchState, WatchStatus } from '@/types'
 import { getCatalogue } from '@/api/client'
 import { getForYou } from '@/api/forYou'
 import { askService } from '@/services'
-import { setRating as apiSetRating, clearRating as apiClearRating, setWatched as apiSetWatched } from '@/api/userData'
+import { setRating as apiSetRating, clearRating as apiClearRating, setStatus as apiSetStatus } from '@/api/userData'
 
 /** Unified best-available external rating on a 0–10 scale, or null if none. */
 export function externalRating(t: Title): number | null {
@@ -14,10 +14,24 @@ export function externalRating(t: Title): number | null {
 type Status = 'idle' | 'loading' | 'ready' | 'error'
 type ServiceFilter = 'all' | ServiceKey
 type TypeFilter = 'all' | TitleKind
+export type SeenFilter = 'all' | 'towatch' | 'watched'
 export type SortKey = 'relevance' | 'trending' | 'foryou' | 'rating' | 'year' | 'az'
 
 /** Minimum number of positively-rated/watched titles before "For you" is offered. */
 const FOR_YOU_MIN_BASIS = 3
+
+/** A title rated this or lower is never recommended, even with more to watch. */
+const DISLIKED_MAX = 4
+
+const NOT_SEEN: WatchState = { status: 'unseen', newEpisodes: false }
+
+/** Writes in flight for one title: they reach the server in the order they were made. */
+interface PendingWrites {
+  latest: number
+  tail: Promise<unknown>
+  /** What the server last said, to fall back to. */
+  saved: { state: WatchState; rating: number | null }
+}
 
 /** Monotonic id of the latest loadForYou call; responses from older calls are dropped. */
 let forYouSeq = 0
@@ -55,7 +69,9 @@ interface State {
   browseSort: SortKey
   forYou: ForYouState
   minRating: number
-  watched: Record<number, boolean>
+  seen: SeenFilter
+  /** Titles missing here are Not seen. */
+  states: Record<number, WatchState>
   ratings: Record<number, number>
   answerActive: boolean
   resultIds: number[]
@@ -65,6 +81,7 @@ interface State {
   resolving: boolean
   askError: string | null
   userDataError: string | null
+  pendingWrites: Map<number, PendingWrites>
 }
 
 export const useCatalogueStore = defineStore('catalogue', {
@@ -80,7 +97,8 @@ export const useCatalogueStore = defineStore('catalogue', {
     browseSort: 'trending',
     forYou: { status: 'idle', ids: [], basis: 0 },
     minRating: 0,
-    watched: {},
+    seen: 'all',
+    states: {},
     ratings: {},
     answerActive: false,
     resultIds: [],
@@ -90,6 +108,7 @@ export const useCatalogueStore = defineStore('catalogue', {
     resolving: false,
     askError: null,
     userDataError: null,
+    pendingWrites: markRaw(new Map()),
   }),
 
   getters: {
@@ -101,7 +120,14 @@ export const useCatalogueStore = defineStore('catalogue', {
     /** A ready response says the basis is too small: show the unlock hint. */
     forYouLocked: (state): boolean =>
       state.forYou.status === 'ready' && state.forYou.basis < FOR_YOU_MIN_BASIS,
-    isWatched: (state) => (id: number): boolean => !!state.watched[id],
+    stateOf: (state) => (id: number): WatchState => state.states[id] ?? NOT_SEEN,
+    /** There is something left to watch. */
+    isToWatch() {
+      return (id: number): boolean => {
+        const s = this.stateOf(id)
+        return s.status !== 'watched' || s.newEpisodes
+      }
+    },
     ratingOf: (state) => (id: number): number | null => state.ratings[id] ?? null,
     similar() {
       return (id: number): Title[] => {
@@ -138,6 +164,9 @@ export const useCatalogueStore = defineStore('catalogue', {
           const r = externalRating(t)
           return r != null && r >= state.minRating
         })
+      // A watched show with new episodes is in both.
+      if (state.seen === 'towatch') out = out.filter(t => this.isToWatch(t.id))
+      if (state.seen === 'watched') out = out.filter(t => this.stateOf(t.id).status === 'watched')
 
       const byRating = (a: Title, b: Title) =>
         (externalRating(b) ?? -Infinity) - (externalRating(a) ?? -Infinity)
@@ -149,7 +178,8 @@ export const useCatalogueStore = defineStore('catalogue', {
         case 'foryou': {
           const rank = new Map<number, number>()
           if (state.forYou.status === 'ready') state.forYou.ids.forEach((id, i) => rank.set(id, i))
-          const isRanked = (t: Title) => rank.has(t.id) && !state.watched[t.id] && state.ratings[t.id] == null
+          const isRanked = (t: Title) =>
+            rank.has(t.id) && this.isToWatch(t.id) && !(state.ratings[t.id] <= DISLIKED_MAX)
           const ranked = out.filter(isRanked).sort((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0))
           const rest = out.filter(t => !isRanked(t)).sort(byTrending)
           out = ranked.concat(rest)
@@ -168,48 +198,66 @@ export const useCatalogueStore = defineStore('catalogue', {
     setGenre(v: 'all' | string) { this.genre = v },
     setSort(v: SortKey) { this.sort = v },
     setMinRating(n: number) { this.minRating = n },
+    setSeen(v: SeenFilter) { this.seen = v },
 
-    async toggleWatched(id: number) {
+    showSaved(id: number, saved: PendingWrites['saved']) {
+      this.states[id] = saved.state
+      if (saved.rating == null) delete this.ratings[id]
+      else this.ratings[id] = saved.rating
+    },
+
+    /**
+     * Send one change to a title, already shown on screen. The server's answer (or, if it
+     * failed, what was saved before) is shown only when no newer change was made meanwhile.
+     */
+    async write(id: number, send: () => Promise<WatchState & { rating?: number | null }>, failed: string) {
       this.userDataError = null
-      const prev = !!this.watched[id]
-      const next = !prev
-      this.watched[id] = next // optimistic
+      const w = this.pendingWrites.get(id)!
+      const seq = ++w.latest
+      const sent = w.tail.then(send)
+      w.tail = sent.catch(() => undefined)
       try {
-        const r = await apiSetWatched(id, next)
-        this.watched[id] = r.watched // reconcile to server truth
+        const r = await sent
+        w.saved = {
+          state: { status: r.status, newEpisodes: r.newEpisodes },
+          rating: r.rating === undefined ? w.saved.rating : r.rating,
+        }
         void this.loadForYou()
       } catch (e) {
-        this.watched[id] = prev // rollback
-        this.userDataError = e instanceof Error ? e.message : 'Could not update watched state.'
+        this.userDataError = e instanceof Error ? e.message : failed
       }
+      if (seq === w.latest) {
+        this.showSaved(id, w.saved)
+        this.pendingWrites.delete(id)
+      }
+    },
+
+    /** Remember what is on screen before the first of a run of changes to a title. */
+    beginWrite(id: number) {
+      if (this.pendingWrites.has(id)) return
+      const saved = { state: this.stateOf(id), rating: this.ratingOf(id) }
+      this.pendingWrites.set(id, { latest: 0, tail: Promise.resolve(), saved })
+    },
+
+    /** Choosing Watched again clears the new-episodes mark. */
+    async setStatus(id: number, status: WatchStatus) {
+      const now = this.stateOf(id)
+      if (now.status === status && !now.newEpisodes) return
+      this.beginWrite(id)
+      this.states[id] = { status, newEpisodes: false }
+      await this.write(id, () => apiSetStatus(id, status), 'Could not update the status.')
     },
 
     async setRating(id: number, n: number) {
-      this.userDataError = null
-      const prev = this.ratings[id]
-      this.ratings[id] = n // optimistic
-      try {
-        const r = await apiSetRating(id, n)
-        if (r.rating != null) this.ratings[id] = r.rating
-        void this.loadForYou()
-      } catch (e) {
-        if (prev == null) delete this.ratings[id]
-        else this.ratings[id] = prev
-        this.userDataError = e instanceof Error ? e.message : 'Could not save rating.'
-      }
+      this.beginWrite(id)
+      this.ratings[id] = n
+      await this.write(id, () => apiSetRating(id, n), 'Could not save rating.')
     },
 
     async clearRating(id: number) {
-      this.userDataError = null
-      const prev = this.ratings[id]
-      delete this.ratings[id] // optimistic
-      try {
-        await apiClearRating(id)
-        void this.loadForYou()
-      } catch (e) {
-        if (prev != null) this.ratings[id] = prev
-        this.userDataError = e instanceof Error ? e.message : 'Could not clear rating.'
-      }
+      this.beginWrite(id)
+      delete this.ratings[id]
+      await this.write(id, () => apiClearRating(id), 'Could not clear rating.')
     },
 
     async load() {
@@ -217,10 +265,14 @@ export const useCatalogueStore = defineStore('catalogue', {
       this.error = null
       try {
         this.catalogue = markRaw(await getCatalogue())
+        const states: Record<number, WatchState> = {}
+        const ratings: Record<number, number> = {}
         for (const t of this.catalogue) {
-          if (t.watched) this.watched[t.id] = true
-          if (t.rating != null) this.ratings[t.id] = t.rating
+          if (t.status !== 'unseen') states[t.id] = { status: t.status, newEpisodes: t.newEpisodes }
+          if (t.rating != null) ratings[t.id] = t.rating
         }
+        this.states = states
+        this.ratings = ratings
         this.status = 'ready'
       } catch (e) {
         this.error = e instanceof Error ? e.message : 'Failed to load catalogue'

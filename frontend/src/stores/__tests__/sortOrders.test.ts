@@ -11,18 +11,18 @@ vi.mock('@/api/forYou', () => ({ getForYou: vi.fn() }))
 vi.mock('@/api/userData', () => ({
   setRating: vi.fn(),
   clearRating: vi.fn(),
-  setWatched: vi.fn(),
+  setStatus: vi.fn(),
 }))
 vi.mock('@/api/client', () => ({ getCatalogue: vi.fn() }))
 
 import { getForYou } from '@/api/forYou'
-import { setRating, clearRating, setWatched } from '@/api/userData'
+import { setRating, clearRating, setStatus } from '@/api/userData'
 import { getCatalogue } from '@/api/client'
 
 function t(p: Partial<Title>): Title {
   return { id: 0, imdbId: null, title: '', year: 2000, services: ['plex'],
     type: 'movie', genres: [], score: null, anilistScore: null, len: '90 min',
-    watched: false, rating: null, newSince: null, ...p }
+    status: 'unseen', newEpisodes: false, rating: null, newSince: null, ...p }
 }
 
 function deferred<T>() {
@@ -128,14 +128,19 @@ describe('for you', () => {
     expect(ids(s)).toEqual([2, 1, 4, 3])
   })
 
-  it('sinks locally watched or rated titles even if in ids', async () => {
+  it('sinks titles with nothing left to watch and disliked ones, even if in ids', () => {
     const s = useCatalogueStore(); s.catalogue = cat(); ready(s, [2, 1, 3])
     s.setSort('foryou')
-    s.ratings[1] = 8
-    expect(ids(s)).toEqual([2, 3, 4, 1])
-    vi.mocked(setWatched).mockReturnValue(new Promise(() => {})) // optimistic only
-    void s.toggleWatched(2)
-    expect(ids(s)).toEqual([3, 4, 2, 1])
+    vi.mocked(setStatus).mockReturnValue(new Promise(() => {})) // optimistic only
+    void s.setStatus(2, 'watched')
+    expect(ids(s)).toEqual([1, 3, 4, 2])
+    s.states[2] = { status: 'watched', newEpisodes: true }
+    expect(ids(s)).toEqual([2, 1, 3, 4])
+    s.states[2] = { status: 'in_progress', newEpisodes: false }
+    s.ratings[2] = 5
+    expect(ids(s)).toEqual([2, 1, 3, 4])
+    s.ratings[2] = 4
+    expect(ids(s)).toEqual([1, 3, 4, 2])
   })
 
   it('with empty ids renders everything sunk', () => {
@@ -280,19 +285,19 @@ describe('for you', () => {
 })
 
 describe('for-you refresh triggers', () => {
-  it('runs after load(), setRating, clearRating and toggleWatched succeed', async () => {
+  it('runs after load(), setRating, clearRating and setStatus succeed', async () => {
     const s = useCatalogueStore()
     vi.mocked(getCatalogue).mockResolvedValue([t({ id: 1 })])
     await s.load()
     expect(getForYou).toHaveBeenCalledTimes(1)
-    vi.mocked(setRating).mockResolvedValue({ rating: 7 })
+    vi.mocked(setRating).mockResolvedValue({ rating: 7, status: 'watched', newEpisodes: false })
     await s.setRating(1, 7)
     expect(getForYou).toHaveBeenCalledTimes(2)
-    vi.mocked(clearRating).mockResolvedValue({ rating: null })
+    vi.mocked(clearRating).mockResolvedValue({ rating: null, status: 'unseen', newEpisodes: false })
     await s.clearRating(1)
     expect(getForYou).toHaveBeenCalledTimes(3)
-    vi.mocked(setWatched).mockResolvedValue({ watched: true })
-    await s.toggleWatched(1)
+    vi.mocked(setStatus).mockResolvedValue({ status: 'watched', newEpisodes: false })
+    await s.setStatus(1, 'watched')
     expect(getForYou).toHaveBeenCalledTimes(4)
   })
 
@@ -302,15 +307,15 @@ describe('for-you refresh triggers', () => {
     await s.setRating(1, 5)
     vi.mocked(clearRating).mockRejectedValue(new Error('x'))
     await s.clearRating(1)
-    vi.mocked(setWatched).mockRejectedValue(new Error('x'))
-    await s.toggleWatched(1)
+    vi.mocked(setStatus).mockRejectedValue(new Error('x'))
+    await s.setStatus(1, 'watched')
     expect(getForYou).not.toHaveBeenCalled()
   })
 
   it('a loadForYou failure never throws out of the actions', async () => {
     const s = useCatalogueStore()
     vi.mocked(getForYou).mockRejectedValue(new Error('down'))
-    vi.mocked(setRating).mockResolvedValue({ rating: 7 })
+    vi.mocked(setRating).mockResolvedValue({ rating: 7, status: 'watched', newEpisodes: false })
     await expect(s.setRating(1, 7)).resolves.toBeUndefined()
     await vi.waitFor(() => expect(s.forYou.status).toBe('error'))
     expect(s.userDataError).toBeNull()

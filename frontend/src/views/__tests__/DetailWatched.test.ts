@@ -8,16 +8,16 @@ import * as client from '@/api/client'
 import type { TitleDetail } from '@/types'
 
 vi.mock('@/api/userData', () => ({
-  setRating: vi.fn().mockResolvedValue({ rating: 7 }),
-  clearRating: vi.fn().mockResolvedValue({ rating: null }),
-  setWatched: vi.fn().mockResolvedValue({ watched: true }),
+  setRating: vi.fn().mockResolvedValue({ rating: 7, status: 'watched', newEpisodes: false }),
+  clearRating: vi.fn().mockResolvedValue({ rating: null, status: 'unseen', newEpisodes: false }),
+  setStatus: vi.fn().mockResolvedValue({ status: 'watched', newEpisodes: false }),
 }))
 
 function makeDetail(over: Partial<TitleDetail> = {}): TitleDetail {
   return {
     id: 5, imdbId: 'tt0000005', title: 'Coco', year: 2017, services: ['disney'],
     type: 'movie', genres: ['Animation'], score: 8.4, anilistScore: null, len: '105 min',
-    desc: 'A boy and music.', cast: ['Anthony Gonzalez'], watched: false, rating: null, newSince: null,
+    desc: 'A boy and music.', cast: ['Anthony Gonzalez'], status: 'unseen', newEpisodes: false, rating: null, newSince: null,
     watchable: [],
     ...over,
   }
@@ -44,12 +44,23 @@ async function mountDetail(title: TitleDetail) {
 }
 
 describe('DetailView — watched/rating store wiring', () => {
-  it('mark-watched persists and updates the store', async () => {
+  it('a status button saves the status and shows as pressed', async () => {
     const { wrapper, store } = await mountDetail(makeDetail())
-    await wrapper.find('[data-test="mark-watched"]').trigger('click')
+    const pressed = () =>
+      wrapper.findAll('.status-btn').filter((b) => b.attributes('aria-pressed') === 'true').map((b) => b.text())
+    expect(pressed()).toEqual(['Not seen'])
+    await wrapper.find('[data-test="status-watched"]').trigger('click')
     await flushPromises()
-    expect(store.isWatched(5)).toBe(true)
-    expect(Object.keys(store.watched)).not.toContain('[object Object]')
+    expect(store.stateOf(5).status).toBe('watched')
+    expect(pressed()).toEqual(['Watched'])
+  })
+
+  it('says when there are new episodes', async () => {
+    const { wrapper, store } = await mountDetail(makeDetail())
+    expect(wrapper.find('[data-test="new-episodes-note"]').exists()).toBe(false)
+    store.states[5] = { status: 'watched', newEpisodes: true }
+    await flushPromises()
+    expect(wrapper.find('[data-test="new-episodes-note"]').exists()).toBe(true)
   })
 
   it('clicking a star persists the rating', async () => {
@@ -74,7 +85,7 @@ describe('DetailView — watched/rating store wiring', () => {
 
   it('disables controls when the title has no imdbId', async () => {
     const { wrapper } = await mountDetail(makeDetail({ imdbId: null }))
-    expect(wrapper.find('[data-test="mark-watched"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-test="status-watched"]').attributes('disabled')).toBeDefined()
     expect(wrapper.find('[data-test="star"]').attributes('disabled')).toBeDefined()
     expect(wrapper.find('.no-imdb-hint').exists()).toBe(true)
   })

@@ -6,7 +6,7 @@ import type { Title } from '@/types'
 function t(p: Partial<Title>): Title {
   return { id: 0, imdbId: null, title: '', year: 2000, services: ['plex'],
     type: 'movie', genres: [], score: null, anilistScore: null, len: '90 min',
-    watched: false, rating: null, newSince: null, ...p }
+    status: 'unseen', newEpisodes: false, rating: null, newSince: null, ...p }
 }
 
 beforeEach(() => setActivePinia(createPinia()))
@@ -24,9 +24,9 @@ describe('similar + user data', () => {
     expect(s.similar(1).map(x => x.id)).toEqual([2, 3])
   })
 
-  it('toggleWatched and setRating update derived getters', () => {
+  it('setStatus and setRating update derived getters', () => {
     const s = useCatalogueStore(); s.catalogue = cat
-    s.toggleWatched(1); expect(s.isWatched(1)).toBe(true)
+    s.setStatus(1, 'watched'); expect(s.stateOf(1).status).toBe('watched')
     s.setRating(1, 4); expect(s.ratingOf(1)).toBe(4)
   })
 })

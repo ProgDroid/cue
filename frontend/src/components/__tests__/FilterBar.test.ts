@@ -26,7 +26,8 @@ function t(id: number): Title {
     score: null,
     anilistScore: null,
     len: '',
-    watched: false,
+    status: 'unseen',
+    newEpisodes: false,
     rating: null,
     newSince: null,
   }
@@ -46,6 +47,15 @@ describe('FilterBar', () => {
     s.catalogue = [t(1), t(2)]
     const w = mount(FilterBar)
     expect(w.get('[data-test="count"]').text()).toMatch(/2 titles/)
+  })
+
+  it('the watch status buttons set the filter', async () => {
+    const w = mount(FilterBar)
+    const s = useCatalogueStore()
+    expect(w.get('[data-test="seen-all"]').attributes('aria-pressed')).toBe('true')
+    await w.get('[data-test="seen-towatch"]').trigger('click')
+    expect(s.seen).toBe('towatch')
+    expect(w.get('[data-test="seen-towatch"]').classes()).toContain('active')
   })
 
   it('renders the rating threshold options', () => {

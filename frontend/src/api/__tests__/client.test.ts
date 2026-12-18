@@ -5,7 +5,7 @@ import type { TitleDetail, ServiceKey } from '@/types'
 const listItem = {
   id: 1, imdbId: 'tt1', title: 'Coco', year: 2017, services: ['disney'] as ServiceKey[],
   type: 'movie' as const, genres: ['Animation'], score: 8.4, anilistScore: null, len: '105 min',
-  watched: false, rating: null, newSince: null,
+  status: 'unseen' as const, newEpisodes: false, rating: null, newSince: null,
 }
 const detail: TitleDetail = { ...listItem, desc: 'A boy.', cast: ['A. Gonzalez'], watchable: ['plex'] }
 
@@ -58,6 +58,13 @@ describe('api client', () => {
   it('getCatalogue rejects a wrong-typed imdbId (drives canRate)', async () => {
     vi.stubGlobal('fetch', mockFetch(200, [{ ...listItem, imdbId: 123 }]))
     await expect(getCatalogue()).rejects.toThrow(/invalid|title/i)
+  })
+
+  it('getCatalogue rejects an unknown status or a missing newEpisodes', async () => {
+    for (const bad of [{ status: 'dropped' }, { newEpisodes: undefined }]) {
+      vi.stubGlobal('fetch', mockFetch(200, [{ ...listItem, ...bad }]))
+      await expect(getCatalogue()).rejects.toThrow(/invalid|title/i)
+    }
   })
 
   it('getCatalogue rejects a wrong-typed rating', async () => {

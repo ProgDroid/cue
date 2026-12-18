@@ -8,7 +8,7 @@ function t(p: Partial<Title>): Title {
   return {
     id: 0, imdbId: null, title: '', year: 2000, services: ['plex'],
     type: 'movie', genres: [], score: null, anilistScore: null, len: '90 min',
-    watched: false, rating: null, newSince: null, ...p,
+    status: 'unseen', newEpisodes: false, rating: null, newSince: null, ...p,
   }
 }
 
@@ -80,12 +80,12 @@ describe('catalogue store', () => {
     expect(isReactive(s.catalogue)).toBe(false)
   })
 
-  it('load() still seeds watched/ratings from title fields after markRaw', async () => {
-    const seeded = [t({ id: 5, imdbId: 'tt5', watched: true, rating: 7 })]
+  it('load() still seeds states/ratings from title fields after markRaw', async () => {
+    const seeded = [t({ id: 5, imdbId: 'tt5', status: 'watched', newEpisodes: true, rating: 7 })]
     const s = useCatalogueStore()
     vi.spyOn(await import('@/api/client'), 'getCatalogue').mockResolvedValue(seeded)
     await s.load()
-    expect(s.watched[5]).toBe(true)
+    expect(s.stateOf(5)).toEqual({ status: 'watched', newEpisodes: true })
     expect(s.ratings[5]).toBe(7)
   })
 

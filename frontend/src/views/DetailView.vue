@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useCatalogueStore } from '@/stores/catalogue'
 import { getTitle, NotFoundError } from '@/api/client'
 import { askService } from '@/services'
-import type { Title, TitleDetail } from '@/types'
+import type { Title, TitleDetail, WatchStatus } from '@/types'
 import ServicePill from '@/components/ServicePill.vue'
 import StarRating from '@/components/StarRating.vue'
 import WatchLinks from '@/components/WatchLinks.vue'
@@ -85,10 +85,15 @@ const simCards = computed(() =>
 
 function back() { router.push('/') }
 
-const idIsWatched = computed(() => store.isWatched(id.value))
+const watchState = computed(() => store.stateOf(id.value))
+const statusButtons: { key: WatchStatus; label: string }[] = [
+  { key: 'unseen', label: 'Not seen' },
+  { key: 'in_progress', label: 'In progress' },
+  { key: 'watched', label: 'Watched' },
+]
 const idRating = computed(() => store.ratingOf(id.value))
 const canRate = computed(() => !!detail.value?.imdbId)
-function toggleWatched() { store.toggleWatched(id.value) }
+function setStatus(s: WatchStatus) { store.setStatus(id.value, s) }
 function setRating(n: number) { store.setRating(id.value, n) }
 function clearRating() { store.clearRating(id.value) }
 
@@ -144,16 +149,23 @@ const simFailed = ref<Record<number, boolean>>({})
           />
         </div>
 
-        <!-- Mark as watched button -->
-        <button
-          data-test="mark-watched"
-          class="watched-btn"
-          :class="{ 'watched-btn--active': idIsWatched }"
-          :disabled="!canRate"
-          @click="toggleWatched"
-        >
-          {{ idIsWatched ? '✓ Watched' : 'Mark as watched' }}
-        </button>
+        <!-- Watch status -->
+        <div class="status-group" role="group" aria-label="Watch status">
+          <button
+            v-for="btn in statusButtons"
+            :key="btn.key"
+            :data-test="'status-' + btn.key"
+            :class="['status-btn', { active: watchState.status === btn.key }]"
+            :aria-pressed="watchState.status === btn.key"
+            :disabled="!canRate"
+            @click="setStatus(btn.key)"
+          >
+            {{ btn.label }}
+          </button>
+        </div>
+        <p v-if="watchState.newEpisodes" data-test="new-episodes-note" class="new-episodes-note">
+          New episodes since you watched it. Press Watched again when you have seen them.
+        </p>
 
         <WatchLinks :id="detail.id" :watchable="detail.watchable" />
 
@@ -399,34 +411,52 @@ const simFailed = ref<Record<number, boolean>>({})
   letter-spacing: -0.04em;
 }
 
-/* ---- Mark as watched button ---- */
-.watched-btn {
-  width: 100%;
-  margin-top: 14px;
-  height: 42px;
-  background: var(--watched-bg, #f5c518);
-  border: 1px solid var(--watched-border, #f5c518);
-  border-radius: 9px;
-  color: var(--watched-color, #1a1400);
-  font-family: var(--font-ui, 'Hanken Grotesk', sans-serif);
-  font-size: 13.5px;
-  font-weight: 600;
-  cursor: pointer;
+/* ---- Watch status ---- */
+.status-group {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  transition: opacity 0.16s ease;
+  gap: 4px;
+  margin-top: 14px;
+  padding: 3px;
+  background: var(--surface-1, #15171c);
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.07));
+  border-radius: 9px;
 }
 
-.watched-btn:hover {
-  opacity: 0.9;
+.status-btn {
+  flex: 1 1 auto;
+  height: 34px;
+  padding: 0 6px;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  color: var(--text-tertiary, #aab0bb);
+  font-family: var(--font-ui, 'Hanken Grotesk', sans-serif);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
 }
 
-.watched-btn--active {
-  --watched-bg: rgba(245, 197, 24, 0.14);
-  --watched-border: rgba(245, 197, 24, 0.4);
-  --watched-color: #f5d24e;
+.status-btn:hover:not(:disabled) {
+  color: var(--text-primary, #e9ebf0);
+}
+
+.status-btn.active {
+  background: rgba(245, 197, 24, 0.14);
+  color: var(--accent-text, #f5d24e);
+}
+
+.status-btn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.new-episodes-note {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--accent-text, #f5d24e);
 }
 
 /* ---- Rating well ---- */
@@ -459,11 +489,6 @@ const simFailed = ref<Record<number, boolean>>({})
   font-size: 12px;
   line-height: 1.35;
   color: var(--text-danger, #f5a3a3);
-}
-
-.watched-btn:disabled {
-  cursor: default;
-  opacity: 0.5;
 }
 
 /* ---- Info column ---- */

@@ -1,7 +1,16 @@
 export type ServiceKey = 'plex' | 'disney' | 'crunchyroll'
 export type TitleKind = 'movie' | 'series'
 
-export interface TitleListItem {
+/** Watched means done with it: finished or dropped. */
+export type WatchStatus = 'unseen' | 'in_progress' | 'watched'
+
+export interface WatchState {
+  status: WatchStatus
+  /** Watched, and an episode has arrived since. */
+  newEpisodes: boolean
+}
+
+export interface TitleListItem extends WatchState {
   id: number
   imdbId: string | null
   title: string
@@ -12,7 +21,6 @@ export interface TitleListItem {
   score: number | null
   anilistScore: number | null
   len: string
-  watched: boolean
   rating: number | null
   /** Unix seconds when the title entered the catalogue within the "new" window; null otherwise. */
   newSince: number | null

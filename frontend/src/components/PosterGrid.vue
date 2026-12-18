@@ -53,7 +53,7 @@ watch(visible, () => void nextTick(measureRow))
         v-for="t in visible"
         :key="t.id"
         :title="t"
-        :watched="store.isWatched(t.id)"
+        :state="store.stateOf(t.id)"
         @select="emit('select', $event)"
         @find-similar="emit('find-similar', $event)"
       />

@@ -1,32 +1,37 @@
+import type { WatchState, WatchStatus } from '@/types'
+
+/** What a title looks like after a rating was written: a rating can change its status. */
+export type RatedState = WatchState & { rating: number | null }
+
 function errMsg(status: number): string {
   if (status === 422) return 'No IMDb match — can\'t save for this title.'
   return `Request failed (HTTP ${status})`
 }
 
-export async function setRating(id: number, rating: number): Promise<{ rating: number | null }> {
+export async function setRating(id: number, rating: number): Promise<RatedState> {
   const res = await fetch(`/api/titles/${id}/rating`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ rating }),
   })
   if (!res.ok) throw new Error(errMsg(res.status))
-  return (await res.json()) as { rating: number | null }
+  return (await res.json()) as RatedState
 }
 
-export async function clearRating(id: number): Promise<{ rating: null }> {
+export async function clearRating(id: number): Promise<RatedState> {
   const res = await fetch(`/api/titles/${id}/rating`, { method: 'DELETE' })
   if (!res.ok) throw new Error(errMsg(res.status))
-  return (await res.json()) as { rating: null }
+  return (await res.json()) as RatedState
 }
 
-export async function setWatched(id: number, watched: boolean): Promise<{ watched: boolean }> {
-  const res = await fetch(`/api/titles/${id}/watched`, {
+export async function setStatus(id: number, status: WatchStatus): Promise<WatchState> {
+  const res = await fetch(`/api/titles/${id}/status`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ watched }),
+    body: JSON.stringify({ status }),
   })
   if (!res.ok) throw new Error(errMsg(res.status))
-  return (await res.json()) as { watched: boolean }
+  return (await res.json()) as WatchState
 }
 
 export async function importRatings(

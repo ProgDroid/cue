@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { Title } from '@/types'
+import type { Title, WatchState } from '@/types'
 import { posterPlaceholder, monogram, services } from '@/design/tokens'
 
-const props = defineProps<{ title: Title; watched: boolean }>()
+const props = defineProps<{ title: Title; state: WatchState }>()
 const emit = defineEmits<{ select: [id: number]; 'find-similar': [t: Title] }>()
 
 const ph = computed(() => posterPlaceholder(props.title.title))
@@ -82,12 +82,26 @@ const posterSrc = computed(() => `/api/titles/${props.title.id}/poster`)
 
       <!-- Watched badge (bottom-right) -->
       <div
-        v-if="watched"
+        v-if="state.status === 'watched'"
         data-test="watched-badge"
         class="watched-badge"
         role="img"
         aria-label="Watched"
+        title="Watched"
       >✓</div>
+      <div
+        v-else-if="state.status === 'in_progress'"
+        data-test="progress-badge"
+        class="watched-badge progress-badge"
+        role="img"
+        aria-label="In progress"
+        title="In progress"
+      />
+
+      <!-- New episodes (bottom-left), beside the tick -->
+      <div v-if="state.newEpisodes" data-test="new-episodes-badge" class="new-episodes-badge">
+        New episodes
+      </div>
     </div>
 
     <!-- Meta row -->
@@ -241,6 +255,28 @@ const posterSrc = computed(() => `/api/titles/${props.title.id}/poster`)
   color: var(--accent-on, #1a1400);
   font-size: 12px;
   font-weight: 800;
+}
+
+/* Half-filled disc */
+.progress-badge {
+  background: linear-gradient(90deg, var(--accent, #f5c518) 50%, rgba(8, 9, 11, 0.62) 50%);
+  border: 2px solid var(--accent, #f5c518);
+}
+
+.new-episodes-badge {
+  position: absolute;
+  bottom: 9px;
+  left: 9px;
+  height: 22px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  border-radius: var(--r-pill, 999px);
+  background: var(--accent, #f5c518);
+  color: var(--accent-on, #1a1400);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
 }
 
 /* Meta row below poster */

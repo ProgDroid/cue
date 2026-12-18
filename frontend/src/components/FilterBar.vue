@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useCatalogueStore, type SortKey } from '@/stores/catalogue'
+import { useCatalogueStore, type SeenFilter, type SortKey } from '@/stores/catalogue'
 import { services } from '@/design/tokens'
 import type { ServiceKey } from '@/types'
 
@@ -21,6 +21,13 @@ const typeButtons = [
   { key: 'all' as const, label: 'All' },
   { key: 'movie' as const, label: 'Movies' },
   { key: 'series' as const, label: 'Series' },
+]
+
+// Watch status buttons. A watched show with new episodes is in both.
+const seenButtons: { key: SeenFilter; label: string }[] = [
+  { key: 'all', label: 'Everything' },
+  { key: 'towatch', label: 'To watch' },
+  { key: 'watched', label: 'Watched' },
 ]
 
 // Sort options — Relevance only exists while an answer is active
@@ -90,6 +97,20 @@ const resultCount = computed(() => `${store.visibleTitles.length} titles`)
         :data-test="'type-' + btn.key"
         :class="['seg-btn', { active: store.type === btn.key }]"
         @click="store.setType(btn.key)"
+      >
+        {{ btn.label }}
+      </button>
+    </div>
+
+    <!-- Watch status segmented group -->
+    <div class="seg-group" role="group" aria-label="Filter by watch status">
+      <button
+        v-for="btn in seenButtons"
+        :key="btn.key"
+        :data-test="'seen-' + btn.key"
+        :class="['seg-btn', { active: store.seen === btn.key }]"
+        :aria-pressed="store.seen === btn.key"
+        @click="store.setSeen(btn.key)"
       >
         {{ btn.label }}
       </button>

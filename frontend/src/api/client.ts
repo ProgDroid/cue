@@ -10,7 +10,8 @@ function isTitle(v: unknown): v is Title {
     && Array.isArray(r.services)
     && Array.isArray(r.genres)
     && typeof r.len === 'string'
-    && typeof r.watched === 'boolean'
+    && (r.status === 'unseen' || r.status === 'in_progress' || r.status === 'watched')
+    && typeof r.newEpisodes === 'boolean'
     // imdbId drives canRate in DetailView; score/anilistScore/rating render. Validate all
     // (each nullable) so a bad value can't silently disable rating or mis-render.
     && (r.imdbId === null || typeof r.imdbId === 'string')
