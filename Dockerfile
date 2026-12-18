@@ -11,7 +11,8 @@ COPY frontend/ ./
 RUN npm run build            # outputs /app/frontend/dist
 
 # --- Build the Rust backend ---
-FROM rust:1-bookworm AS backend
+# Same version as rust-toolchain.toml and .github/workflows/tests.yml.
+FROM rust:1.100.1-bookworm AS backend
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src

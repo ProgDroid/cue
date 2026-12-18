@@ -1,0 +1,5 @@
+# Bump together with .github/workflows/tests.yml and the Dockerfile's rust image:
+# CI denies clippy warnings, and each Rust release adds lints.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
