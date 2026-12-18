@@ -391,6 +391,14 @@ Homelab items that gate tuning and Phase 2 (need the live DB / a real MOTN key):
   - The MOTN score is not IMDb's: correlation 0.34 over the catalogue, 0.98 above
     100k votes, about 0 below 1,000 votes, where it runs 1.5-3 points lower. A score
     term therefore also favours popular titles. 397 titles hold 0.0 for "no score".
+  - Since 2026-12-18 For you learns from those ratings (`rated_titles`, filled by the
+    IMDb import). `MAX_POSITIVES` stays 300: with 518 positives, caps of 100-300 give
+    AUC 0.65-0.66, no cap 0.62.
+  - Score share, similarity and score both as z-scores, all ratings: 0% AUC 0.60,
+    10% 0.65, 25% 0.74, 35% 0.79, 50% 0.87. Titles kept from today's top 100: 92, 76,
+    66, 52. The top 100's median IMDb votes go 29k (0%), 115k (25%), 215k (50%).
+    Adding AniList moves none of this by 0.01 (14 rated titles have one). 25% with
+    AniList is the recommendation; not built (bead `cue-eel.13`).
   - Limits: one user, and people choose what they rate.
 - **(b) Time a For you recompute after a rating.** Fallback if too slow:
   per-title top-50 neighbour lists.
@@ -412,9 +420,10 @@ Homelab items that gate tuning and Phase 2 (need the live DB / a real MOTN key):
   17 December, all delta runs: ~66/month. 66 + ~30 (popularity) + a 340-request
   re-seed = 436, under 500. Only the current month is visible to the API.
 - **(d) Run the spec §10 `expiring` curl** to clear the Leaving soon gate.
-  2026-12-18: returned 0 changes, which is not conclusive: `include_unknown_dates`
-  defaults to false, so undated expiries are left out. Still open (bead `cue-1ue`):
-  repeat with it set to true, and once with `catalogs=netflix` as a control.
+  **2026-12-18: Leaving soon DROPPED.** 0 changes for UK Disney+ and Crunchyroll,
+  also with `include_unknown_dates=true` (it defaults to false); the same request for
+  Netflix returned a full page of 25, all dated. MOTN has no expiry data for these
+  services.
 
 ### Deferred minors (sort orders Phase 1)
 

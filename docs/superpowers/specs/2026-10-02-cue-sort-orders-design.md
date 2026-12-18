@@ -121,7 +121,8 @@ subtracted, which widens the otherwise narrow cosine band produced by one shared
 embedding template) and re-normalised. It is rebuilt only after a sync that changed
 titles or embeddings, not per request.
 
-**Ratings.** Ratings joined to catalogue titles present in the cache.
+**Ratings.** Ratings joined to catalogue titles present in the cache. (Since 2026-12-18 also
+ratings of titles outside the catalogue, via `rated_titles`; those are never recommended.)
 
 - Positives `P`: ratings 7–10, weight `w = (r − 6) / 4` (0.25..1).
 - Negatives `N`: ratings 1–4, weight `w = (5 − r) / 4` (0.25..1). 5–6 ignored.
@@ -248,6 +249,8 @@ room for +~30/month and a re-seed (~250–340).
   becomes `trendRank` → `newSince` → rating.
 
 ## 10. Leaving soon
+
+**Dropped 2026-12-18:** the gate below failed; see `deferred-followups.md`, Sort orders (d).
 
 **Gate:** in the homelab session, one live request
 
