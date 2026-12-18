@@ -1,10 +1,10 @@
 # NEXT
 
 ## Where we are
-Everything planned is built. "For you" learns from all 706 of your IMDb ratings, with
-public scores (including AniList) deciding 25% of it. Published but not on the server
-yet: a much smaller catalogue download, lighter Plex posters and a weekly refresh of
-AniList scores. Next up: fetching your own AniList ratings every night.
+Everything planned is built and on the server: "For you" learns from all 706 of your IMDb
+ratings with public scores deciding 25% of it, the catalogue download is much smaller,
+Plex posters are lighter and AniList scores refresh weekly. Next up: fetching your own
+AniList ratings every night.
 
 ## How to run
 - Backend tests: `cargo test`. Lint gate: `cargo clippy --all-targets -- -D warnings`.
@@ -17,7 +17,6 @@ view with description, cast, ratings and "Watch on" buttons that open Disney+,
 Crunchyroll or your Plex web app on that title. Ratings and watched marks stick.
 
 ## Try this
-- Pull the new image and restart. Do your Plex posters and backdrops still look right?
 - After the next 04:00 sync, open "For you" (the
   sort menu). It should appear in about a second, not twenty.
 - Go to Settings: the sync status card should also load straight away.
@@ -40,8 +39,9 @@ Crunchyroll or your Plex web app on that title. Ratings and watched marks stick.
 - The rating filter misbehaves.
 
 ## Housekeeping
-- For your own AniList ratings I need your username (and the list to be public). My
-  suggestions: average the seasons of a show, and let IMDb win where you rated both.
+- For your own AniList ratings, pick how cue may read them: a public or "unlisted" profile
+  (just your username), or a private one (an access token you create once a year).
+  Agreed: average the seasons of a show, and IMDb or cue wins where you rated both.
 - When you rate more on IMDb, export and upload again. IMDb offers no automatic way.
 
 ## Known rough edges
@@ -49,6 +49,7 @@ Crunchyroll or your Plex web app on that title. Ratings and watched marks stick.
   streaming-catalogue cache, 4-7 s). Harmless at 4 am.
 
 ## Feedback log
+- 2026-12-18: Plex posters look good and "loading cue feels snappy".
 - 2026-12-18: with public scores at 25%, "For you" "makes sense, I'm OK with how it is now".
 - 2026-12-18: "For you" was decent before, and "definitely improved slightly" after
   uploading the full IMDb export.
