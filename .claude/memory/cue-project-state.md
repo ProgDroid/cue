@@ -7,7 +7,15 @@ metadata:
   modified: 2026-12-17T21:07:26.136Z
 ---
 
-## Latest (2026-12-18): For you reworked, all live on the server
+## Latest (2026-12-18, evening): watch status built, not pushed or deployed yet
+
+Branch `feat/watch-status`, bead `cue-687`; design and the user's rulings in `docs/superpowers/specs/2026-12-18-cue-watch-status-design.md`. Live checks after the deploy: `cue-bm9.11`.
+
+- **His definition:** Watched = done with it (finished or dropped). He wants little to manage: no Dropped status in cue, rating 4 or lower keeps a show away, AniList's Dropped is honoured.
+- **A show with nothing left to watch must not be recommended**, even one he loves (DanDaDan between seasons). Judge new ideas for For you against that.
+- **Unverified:** real Plex episode counts, how many new episodes a night the streaming service reports, and how late it reports them.
+
+## Earlier on 2026-12-18: For you reworked, all live on the server
 
 How to ship, check the server, test upgrades and measure ranking: [[cue-ship-check-measure]].
 
