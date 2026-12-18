@@ -3,6 +3,7 @@
 **Date:** 2026-12-18
 **Status:** Design approved by the user in conversation ("agree with this design, go for it")
 **Bead:** `cue-687`
+**Revised:** 2026-12-18 after the plan's red-team review; the user approved every change
 **Replaces:** W4 of `2026-06-23-cue-plex-watch-history-import-design.md` (one played episode = watched)
 
 ## Why
@@ -28,25 +29,29 @@ available (DanDaDan between seasons) is not a good recommendation.
 
 ## Rules
 
-**Status.** First match wins:
-1. The choice made in cue, unless Plex was played after it. One exception: a rating newer
-   than a "Not seen" choice makes it Watched.
-2. The newer of Plex and the AniList list.
-3. A rating: Watched.
-4. Not seen.
+**Status.**
+1. The newest of the choice made in cue, the last Plex play and the last AniList list change.
+   One exception: a rating newer than a "Not seen" choice makes it Watched.
+2. With none of those, a rating: Watched.
+3. Otherwise Not seen.
+
+An unplayed Plex show says nothing, so a rating still makes it Watched.
 
 AniList: Watching and Paused are In progress; Completed, Dropped and Rewatching are Watched.
-A show has several AniList entries, so any In progress one makes the show In progress.
+A show has several AniList entries: any In progress one makes the show In progress, otherwise
+the entry changed last decides.
 
 **New episodes.** A Watched title has the badge when an episode arrived after the latest of:
-the choice in cue, the Plex play, the AniList update, the rating. Never when rated 4 or lower.
-Pressing Watched again records a new choice, which clears it.
+the choice in cue, the Plex play, the AniList update, the rating. Never when rated 4 or lower,
+and never when Dropped on AniList. Pressing Watched again records a new choice, which clears it.
 
 **Arrivals** come from two places:
 - *Disney+ and Crunchyroll:* one more nightly question to the streaming service, "episodes
   added since". An arrival is ignored when the show last aired before the previous year:
-  that is an old show joining the service, not a new episode.
-- *Plex:* the show's episode count grew since the last sync. A fully played show that gains
+  that is an old show joining the service, not a new episode. The service may notice an
+  episode late, so one that turns up within two days of that latest mark does not count.
+- *Plex:* the show's episode count grew since the last sync and something is unplayed. Once
+  everything is played the arrival is forgotten. A fully played show that gains
   an episode stays Watched, with the badge, until one of the new ones is played.
 
 **For you** ranks everything in To watch except titles rated 4 or lower. A rated title that is
@@ -63,7 +68,8 @@ back in the running is not compared with itself.
 ## Constraints
 
 - 500 streaming-service requests a month, about 66 used. The episode check is capped at 10
-  requests a night (25 changes each) and resumes the next night where it stopped.
+  requests a night (25 changes each) and resumes the next night where it stopped. It pauses
+  once the month reaches 160 requests, which leaves room for a full reload (about 340).
 - A failed episode check must not fail the catalogue sync.
 - For you's speed on a cold disk: its cache key stays on small tables.
 
@@ -75,7 +81,8 @@ back in the running is not compared with itself.
 3. **Airing status from AniList.** Rejected: anime only, and "airing" is not "available".
 
 Storage: one small table of statuses per source, resolved when read, over writing a single
-final status. Clearing a rating or re-syncing a source then needs no undo logic.
+final status. Clearing a rating then needs no undo logic. The Plex rows cannot be rebuilt
+exactly from nothing: "stays Watched" depends on the previous sync.
 
 ## Known limits
 
@@ -83,11 +90,15 @@ final status. Clearing a rating or re-syncing a source then needs no undo logic.
   flagged on Disney+ or Crunchyroll.
 - Adding old seasons to Plex of a show already marked Watched shows the badge. One press
   clears it.
+- Finishing a show on one service, and another adding the same episodes more than two days
+  later, shows the badge. One press clears it.
 - Plex counts specials as episodes, so a show with unplayed specials stays In progress until
   it is marked Watched.
 
 ## My calls
 
-- A small table replaces `watch_history`; its season and episode columns were never used.
+- A small table replaces `watch_history`; its season and episode columns were never used. Only
+  the ticks made in cue are carried over: the old Plex rows mean "at least one episode played",
+  so Plex rebuilds them at the first sync, which should be run right after the deploy.
 - The filter starts on Everything and applies to Ask answers like the other filters.
 - The first episode check reaches back 30 days.
