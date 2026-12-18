@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use sqlx::SqlitePool;
 
+use crate::db::rated_titles;
 use crate::import::imdb_ratings::RatingImport;
 use crate::sync::WatchRecord;
 
@@ -117,6 +118,9 @@ pub async fn import_ratings(
         .bind(row.rated_at.as_deref())
         .execute(&mut *tx)
         .await?;
+        if let Some(title) = &row.title {
+            rated_titles::upsert(&mut tx, &row.imdb_id, title).await?;
+        }
     }
     tx.commit().await?;
 
@@ -388,6 +392,7 @@ mod tests {
             imdb_id: "tt100".into(),
             rating: r,
             rated_at: None,
+            title: None,
         };
         let out = import_ratings(&pool, &[row(5), row(6)]).await.unwrap();
         assert_eq!((out.imported, out.matched), (2, 1));
@@ -406,11 +411,13 @@ mod tests {
                 imdb_id: "tt100".into(),
                 rating: 5,
                 rated_at: Some("2018-01-01".into()),
+                title: None,
             },
             RatingImport {
                 imdb_id: "tt900".into(),
                 rating: 7,
                 rated_at: None,
+                title: None,
             },
         ];
         let out = import_ratings(&pool, &first).await.unwrap();
@@ -421,6 +428,7 @@ mod tests {
             imdb_id: "tt100".into(),
             rating: 9,
             rated_at: Some("2020-02-02".into()),
+            title: None,
         }];
         import_ratings(&pool, &second).await.unwrap();
 

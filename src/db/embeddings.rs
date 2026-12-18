@@ -131,6 +131,28 @@ mod tests {
         assert_eq!(loaded[0].1, vec![0.1, 0.2, 0.3]);
     }
 
+    #[tokio::test]
+    async fn for_you_key_counts_rated_titles_from_an_index() {
+        let (pool, _dir) = seeded().await;
+        let sql = crate::services::for_you::RESULT_KEY_SQL;
+        let rows: Vec<(i64, i64, i64, String)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
+                .bind("m")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        let lines: Vec<String> = rows
+            .into_iter()
+            .map(|r| r.3)
+            .filter(|d| d.contains("rated_titles"))
+            .collect();
+        assert_eq!(lines.len(), 2, "count and max id: {lines:?}");
+        assert!(
+            lines.iter().all(|l| l.contains("COVERING INDEX")),
+            "{lines:?}"
+        );
+    }
+
     /// Plan lines that read `title_embeddings` (by name or as alias `e`).
     async fn embedding_plan_lines(pool: &SqlitePool, sql: &str) -> Vec<String> {
         let rows: Vec<(i64, i64, i64, String)> =

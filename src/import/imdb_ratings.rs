@@ -1,11 +1,25 @@
 use serde::Deserialize;
 
+use crate::models::TitleKind;
+
+/// What the export says a rated title is; enough to embed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RatedTitle {
+    pub title: String,
+    pub year: i64,
+    pub kind: TitleKind,
+    /// Comma-separated, as exported.
+    pub genres: String,
+}
+
 /// One importable rating row distilled from the `IMDb` export.
 pub struct RatingImport {
     pub imdb_id: String,
     pub rating: i64,
     /// `IMDb` `Date Rated` (`YYYY-MM-DD`) when valid; `None` falls back to the DB default.
     pub rated_at: Option<String>,
+    /// `None` when the export lacks a title or year, or it is not a film or series.
+    pub title: Option<RatedTitle>,
 }
 
 /// Result of parsing an `IMDb` ratings CSV.
@@ -23,6 +37,44 @@ struct ImdbRow {
     your_rating: Option<String>,
     #[serde(rename = "Date Rated")]
     date_rated: Option<String>,
+    #[serde(rename = "Title")]
+    title: Option<String>,
+    #[serde(rename = "Title Type")]
+    title_type: Option<String>,
+    #[serde(rename = "Year")]
+    year: Option<String>,
+    #[serde(rename = "Genres")]
+    genres: Option<String>,
+}
+
+/// Map the export's `Title Type` ("TV Mini Series", or "tvMiniSeries" in older
+/// exports) to a kind. Episodes, games, podcasts and the like have none.
+fn title_kind(title_type: &str) -> Option<TitleKind> {
+    let compact: String = title_type
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    match compact.as_str() {
+        "movie" | "tvmovie" | "short" | "tvshort" | "video" | "tvspecial" => Some(TitleKind::Movie),
+        "tvseries" | "tvminiseries" => Some(TitleKind::Series),
+        _ => None,
+    }
+}
+
+impl ImdbRow {
+    fn rated_title(&self) -> Option<RatedTitle> {
+        let title = self.title.as_deref()?.trim();
+        if title.is_empty() {
+            return None;
+        }
+        Some(RatedTitle {
+            title: title.to_string(),
+            year: self.year.as_deref()?.trim().parse().ok()?,
+            kind: title_kind(self.title_type.as_deref()?)?,
+            genres: self.genres.as_deref().unwrap_or("").trim().to_string(),
+        })
+    }
 }
 
 /// True when `s` is exactly `YYYY-MM-DD` and names a real calendar date
@@ -97,6 +149,7 @@ pub fn parse_ratings(csv: &str) -> ParsedImport {
             imdb_id: const_id.to_string(),
             rating,
             rated_at,
+            title: row.rated_title(),
         });
     }
 
@@ -149,6 +202,42 @@ tt0000003,,2021-05-07,Unrated,Drama\n";
             .unwrap();
         assert_eq!(shawshank.rated_at.as_deref(), Some("2019-03-14"));
         assert_eq!(pulp.rated_at, None); // "not-a-date" dropped
+    }
+
+    #[test]
+    fn reads_what_each_title_is_from_a_full_export() {
+        let csv = "Const,Your Rating,Date Rated,Title,Original Title,URL,Title Type,IMDb Rating,Runtime (mins),Year,Genres,Num Votes,Release Date,Directors
+tt1,9,2020-01-01,Heat,Heat,u,Movie,8.3,170,1995,\"Crime, Drama\",1,1995-12-15,Michael Mann
+tt2,8,2020-01-01,Dark,Dark,u,TV Mini Series,8.7,60,2017,Drama,1,2017-12-01,
+tt3,7,2020-01-01,Pilot,Pilot,u,TV Episode,8.0,60,2008,Drama,1,2008-01-20,
+tt4,7,2020-01-01,Doom,Doom,u,Video Game,8.0,,1993,Action,1,1993-12-10,
+tt5,7,2020-01-01,No Year,No Year,u,Movie,8.0,,,Action,1,,
+tt6,7,2020-01-01,Old,Old,u,tvMovie,8.0,,1980,,1,,
+";
+        let got: Vec<_> = parse_ratings(csv)
+            .rows
+            .into_iter()
+            .map(|r| r.title)
+            .collect();
+        let title = |t: &str, year, kind, genres: &str| {
+            Some(RatedTitle {
+                title: t.into(),
+                year,
+                kind,
+                genres: genres.into(),
+            })
+        };
+        assert_eq!(
+            got,
+            vec![
+                title("Heat", 1995, TitleKind::Movie, "Crime, Drama"),
+                title("Dark", 2017, TitleKind::Series, "Drama"),
+                None, // an episode
+                None, // a game
+                None, // no year
+                title("Old", 1980, TitleKind::Movie, ""),
+            ]
+        );
     }
 
     #[test]

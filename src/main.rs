@@ -67,6 +67,7 @@ async fn main() -> std::io::Result<()> {
 
     // Clone before move into AskEngine so the runner can also hold a reference.
     let embedder_for_engine = embedder.clone();
+    let embedder_for_import = embedder.clone();
     let engine = Arc::new(AskEngine::new(
         pool.clone(),
         embedder_for_engine,
@@ -142,6 +143,9 @@ async fn main() -> std::io::Result<()> {
         let mut app = App::new();
         if let Some(c) = &motn_country {
             app = app.app_data(web::Data::new(cue::routes::sync::MotnCountry(c.clone())));
+        }
+        if let Some(e) = &embedder_for_import {
+            app = app.app_data(web::Data::from(e.clone()));
         }
         app.app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(engine.clone()))

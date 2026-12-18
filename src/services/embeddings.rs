@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use sqlx::SqlitePool;
 
-use crate::db::embeddings as embed_db;
+use crate::db::{embeddings as embed_db, rated_titles};
 
 pub const EMBED_MODEL: &str = "text-embedding-3-small";
 const OPENAI_URL: &str = "https://api.openai.com/v1/embeddings";
@@ -90,12 +90,17 @@ impl Embedder for OpenAiEmbedder {
     }
 }
 
-/// Embed every title that lacks a current-model vector. Idempotent: a second
-/// run with a fully embedded catalogue embeds nothing. Returns the count embedded.
+/// Embed every catalogue title, and every rated title outside the catalogue, that
+/// lacks a current-model vector. Idempotent: a second run embeds nothing. Returns
+/// the count embedded.
 ///
 /// # Errors
 /// Returns an error if a query or the embedding request fails.
 pub async fn backfill(pool: &SqlitePool, embedder: &dyn Embedder) -> anyhow::Result<usize> {
+    Ok(backfill_catalogue(pool, embedder).await? + backfill_rated(pool, embedder).await?)
+}
+
+async fn backfill_catalogue(pool: &SqlitePool, embedder: &dyn Embedder) -> anyhow::Result<usize> {
     let ids = embed_db::missing_for_model(pool, EMBED_MODEL).await?;
     if ids.is_empty() {
         return Ok(0);
@@ -124,6 +129,35 @@ pub async fn backfill(pool: &SqlitePool, embedder: &dyn Embedder) -> anyhow::Res
     Ok(texts.len())
 }
 
+/// Embed rated titles that are not in the catalogue, so For you can learn from
+/// them. Idempotent. Returns the count embedded.
+///
+/// # Errors
+/// Returns an error if a query or the embedding request fails.
+pub async fn backfill_rated(pool: &SqlitePool, embedder: &dyn Embedder) -> anyhow::Result<usize> {
+    let pending = rated_titles::missing_for_model(pool, EMBED_MODEL).await?;
+    if pending.is_empty() {
+        return Ok(0);
+    }
+    let texts: Vec<String> = pending
+        .iter()
+        .map(|t| {
+            embed_text(
+                &t.title,
+                t.year,
+                &t.kind,
+                std::slice::from_ref(&t.genres),
+                "",
+            )
+        })
+        .collect();
+    let vectors = embedder.embed(&texts).await?;
+    for (t, v) in pending.iter().zip(vectors) {
+        rated_titles::set_vector(pool, t.id, &v, EMBED_MODEL).await?;
+    }
+    Ok(pending.len())
+}
+
 /// The lightness direction = embed(light phrase) - embed(dark phrase).
 ///
 /// # Errors
@@ -141,7 +175,7 @@ pub async fn build_light_axis(embedder: &dyn Embedder) -> anyhow::Result<Vec<f32
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{embeddings as embed_db, init_pool, seed::seed_if_empty};
+    use crate::db::{embeddings as embed_db, init_pool, rated_titles, seed::seed_if_empty};
 
     #[test]
     fn embed_text_includes_facts_and_blurb() {
@@ -190,6 +224,28 @@ mod tests {
         assert_eq!(again, 0, "second run embeds nothing");
         let stored = embed_db::load_all(&pool, EMBED_MODEL).await.unwrap();
         assert_eq!(stored.len(), 28);
+    }
+
+    #[tokio::test]
+    async fn backfill_also_embeds_rated_titles_outside_the_catalogue() {
+        let (pool, _dir) = seeded().await;
+        let row = crate::import::imdb_ratings::RatedTitle {
+            title: "Heat".into(),
+            year: 1995,
+            kind: crate::models::TitleKind::Movie,
+            genres: "Crime, Drama".into(),
+        };
+        let mut conn = pool.acquire().await.unwrap();
+        rated_titles::upsert(&mut conn, "tt0113277", &row)
+            .await
+            .unwrap();
+        drop(conn);
+        assert_eq!(backfill(&pool, &SeqEmbedder).await.unwrap(), 29);
+        assert_eq!(backfill(&pool, &SeqEmbedder).await.unwrap(), 0);
+        let stored = rated_titles::load_all(&pool, EMBED_MODEL).await.unwrap();
+        // SeqEmbedder's first component is the text length.
+        let text = embed_text("Heat", 1995, "movie", &["Crime, Drama".into()], "");
+        assert!((stored[0].1[0] - f32::from(u16::try_from(text.len()).unwrap())).abs() < 0.5);
     }
 
     #[tokio::test]

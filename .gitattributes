@@ -4,3 +4,5 @@
 .beads/*.sh text eol=lf
 .beads/issues.jsonl -text
 *.sh text eol=lf
+# sqlx checksums migrations byte for byte: CRLF copies reject a DB made by the Linux image.
+migrations/*.sql text eol=lf

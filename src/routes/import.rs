@@ -3,9 +3,17 @@ use sqlx::SqlitePool;
 
 use crate::db::user_data;
 use crate::import::imdb_ratings;
+use crate::services::embeddings::{backfill_rated, Embedder};
 
 /// `POST /api/import/ratings` — import an `IMDb` ratings-export CSV (raw text body).
-pub async fn import_ratings(pool: web::Data<SqlitePool>, body: web::Bytes) -> impl Responder {
+///
+/// Also embeds the rated titles that are not in the catalogue, so For you learns from
+/// them at once. If that fails (or no embedder is set) the next sync does it.
+pub async fn import_ratings(
+    pool: web::Data<SqlitePool>,
+    embedder: Option<web::Data<dyn Embedder>>,
+    body: web::Bytes,
+) -> impl Responder {
     let Ok(csv) = std::str::from_utf8(&body) else {
         return HttpResponse::BadRequest().json(serde_json::json!({ "error": "invalid_utf8" }));
     };
@@ -14,11 +22,19 @@ pub async fn import_ratings(pool: web::Data<SqlitePool>, body: web::Bytes) -> im
         return HttpResponse::BadRequest().json(serde_json::json!({ "error": "no_ratings_found" }));
     }
     match user_data::import_ratings(pool.get_ref(), &parsed.rows).await {
-        Ok(outcome) => HttpResponse::Ok().json(serde_json::json!({
-            "imported": outcome.imported,
-            "skipped": parsed.skipped,
-            "matched": outcome.matched,
-        })),
+        Ok(outcome) => {
+            if let Some(embedder) = embedder {
+                match backfill_rated(pool.get_ref(), embedder.get_ref()).await {
+                    Ok(n) => tracing::info!("import embedded {n} rated titles"),
+                    Err(e) => tracing::error!("import embedding failed: {e:#}"),
+                }
+            }
+            HttpResponse::Ok().json(serde_json::json!({
+                "imported": outcome.imported,
+                "skipped": parsed.skipped,
+                "matched": outcome.matched,
+            }))
+        }
         Err(e) => {
             tracing::error!("import_ratings failed: {e:#}");
             HttpResponse::InternalServerError().finish()
@@ -30,6 +46,7 @@ pub async fn import_ratings(pool: web::Data<SqlitePool>, body: web::Bytes) -> im
 mod tests {
     use super::*;
     use crate::db::init_pool;
+    use crate::services::embeddings::EMBED_MODEL;
     use actix_web::{test, App};
 
     async fn fresh_pool() -> (SqlitePool, tempfile::TempDir) {
@@ -77,6 +94,39 @@ tt0000002,11,2021-05-06,Bad High\n";
         assert_eq!(body["imported"], 2); // 10 and 9 valid; 11 skipped
         assert_eq!(body["skipped"], 1);
         assert_eq!(body["matched"], 1); // only tt0111161 is in titles
+    }
+
+    struct OneEmbedder;
+    #[async_trait::async_trait]
+    impl Embedder for OneEmbedder {
+        async fn embed(&self, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
+            Ok(texts.iter().map(|_| vec![1.0]).collect())
+        }
+    }
+
+    #[actix_web::test]
+    async fn import_embeds_rated_titles_outside_the_catalogue() {
+        let (pool, _dir) = fresh_pool().await;
+        let embedder: std::sync::Arc<dyn Embedder> = std::sync::Arc::new(OneEmbedder);
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(pool.clone()))
+                .app_data(web::Data::from(embedder))
+                .configure(test_routes),
+        )
+        .await;
+        let csv = "Const,Your Rating,Title,Title Type,Year,Genres\n\
+tt0113277,9,Heat,Movie,1995,Crime\n";
+        let req = test::TestRequest::post()
+            .uri("/api/import/ratings")
+            .set_payload(csv)
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status(), 200);
+        let stored = crate::db::rated_titles::load_all(&pool, EMBED_MODEL)
+            .await
+            .unwrap();
+        assert_eq!(stored.len(), 1);
     }
 
     #[actix_web::test]

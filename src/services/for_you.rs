@@ -14,7 +14,7 @@ use serde::Serialize;
 use sqlx::SqlitePool;
 use tokio::sync::Mutex;
 
-use crate::db::embeddings;
+use crate::db::{embeddings, rated_titles};
 use crate::services::embeddings::EMBED_MODEL;
 use crate::services::similarity::{centroid, dot};
 
@@ -29,19 +29,23 @@ pub const MAX_NEGATIVES: usize = 100;
 /// Fewer positives than this yields no recommendations.
 pub const MIN_BASIS: usize = 3;
 
-/// Catalogue embeddings, mean-centred and re-normalised.
+/// Embeddings, mean-centred and re-normalised: the catalogue's first, then those of
+/// rated titles outside it, which only serve as positives and negatives.
 #[derive(Debug, Clone, Default)]
 pub struct VectorSet {
+    /// How many leading entries are catalogue titles, the only ones ever ranked.
+    pub candidates: usize,
     pub ids: Vec<i64>,
     pub index: HashMap<i64, usize>,
     pub vecs: Vec<Vec<f32>>,
 }
 
 impl VectorSet {
-    /// Keep only vectors of the most common length, subtract the mean vector,
-    /// re-normalise, and drop zero-norm (or non-finite) results and duplicate ids.
+    /// Keep only vectors of the catalogue's most common length, subtract the
+    /// catalogue's mean vector, re-normalise, and drop zero-norm (or non-finite)
+    /// results and duplicate ids. `rated` ids must not collide with catalogue ids.
     #[must_use]
-    pub fn build(raw: Vec<(i64, Vec<f32>)>) -> Self {
+    pub fn build(raw: Vec<(i64, Vec<f32>)>, rated: Vec<(i64, Vec<f32>)>) -> Self {
         let mut by_len: HashMap<usize, usize> = HashMap::new();
         for (_, v) in &raw {
             *by_len.entry(v.len()).or_default() += 1;
@@ -60,29 +64,38 @@ impl VectorSet {
         let mean = centroid(&vectors);
 
         let mut set = Self::default();
-        for ((id, mut v), _) in kept.into_iter().zip(vectors) {
-            if set.index.contains_key(&id) {
-                continue;
-            }
-            for (x, m) in v.iter_mut().zip(&mean) {
-                *x -= m;
-            }
-            let norm = dot(&v, &v).sqrt();
-            if !norm.is_finite() || norm <= f32::EPSILON {
-                continue;
-            }
-            for x in &mut v {
-                *x /= norm;
-            }
-            set.index.insert(id, set.ids.len());
-            set.ids.push(id);
-            set.vecs.push(v);
+        for (id, v) in kept {
+            set.push_centred(id, v, &mean);
+        }
+        set.candidates = set.ids.len();
+        for (id, v) in rated.into_iter().filter(|(_, v)| v.len() == len) {
+            set.push_centred(id, v, &mean);
         }
         set
     }
+
+    fn push_centred(&mut self, id: i64, mut v: Vec<f32>, mean: &[f32]) {
+        if self.index.contains_key(&id) {
+            return;
+        }
+        for (x, m) in v.iter_mut().zip(mean) {
+            *x -= m;
+        }
+        let norm = dot(&v, &v).sqrt();
+        if !norm.is_finite() || norm <= f32::EPSILON {
+            return;
+        }
+        for x in &mut v {
+            *x /= norm;
+        }
+        self.index.insert(id, self.ids.len());
+        self.ids.push(id);
+        self.vecs.push(v);
+    }
 }
 
-/// One user rating of a catalogue title.
+/// One user rating. `title_id` is the catalogue id, or minus the `rated_titles` id
+/// for a title outside the catalogue.
 #[derive(Debug, Clone)]
 pub struct Rated {
     pub title_id: i64,
@@ -176,7 +189,7 @@ pub(crate) fn candidate_score(
     FOR_YOU_LAMBDA.mul_add(-neg, pos)
 }
 
-/// Rank every candidate (in `set`, not in `excluded`) for the given ratings.
+/// Rank every candidate (catalogue titles in `set`, not in `excluded`) for the given ratings.
 /// Fewer than `MIN_BASIS` positives yields no ids.
 #[must_use]
 #[allow(clippy::implicit_hasher)] // fixed interface: callers always pass the default hasher
@@ -196,6 +209,7 @@ pub fn rank(set: &VectorSet, ratings: &[Rated], excluded: &HashSet<i64>) -> ForY
         .ids
         .iter()
         .zip(&set.vecs)
+        .take(set.candidates)
         .filter(|(id, _)| !excluded.contains(id))
         .map(|(id, v)| (*id, candidate_score(v, &positives, &negatives)))
         .collect();
@@ -213,6 +227,8 @@ struct VectorKey {
     max_embedded_id: i64,
     titles: i64,
     last_sync_id: i64,
+    rated_embeddings: i64,
+    max_rated_id: i64,
 }
 
 /// Cache key for a ranked result: the vector key plus the user's rating and watch state.
@@ -279,8 +295,11 @@ impl ForYouService {
             Some((k, set)) if *k == key.vectors => Arc::clone(set),
             _ => {
                 let raw = embeddings::load_all(pool, EMBED_MODEL).await?;
-                let set =
-                    Arc::new(tokio::task::spawn_blocking(move || VectorSet::build(raw)).await?);
+                let rated = rated_titles::load_all(pool, EMBED_MODEL).await?;
+                let rated = rated.into_iter().map(|(id, v)| (-id, v)).collect();
+                let set = Arc::new(
+                    tokio::task::spawn_blocking(move || VectorSet::build(raw, rated)).await?,
+                );
                 self.vector_builds.fetch_add(1, Ordering::Relaxed);
                 cache.vectors = Some((key.vectors.clone(), Arc::clone(&set)));
                 set
@@ -297,7 +316,7 @@ impl ForYouService {
 }
 
 /// The cache-key query, run on every `GET /api/for-you`. Its `title_embeddings`
-/// subqueries must stay answerable from an index: see
+/// and `rated_titles` subqueries must stay answerable from an index: see
 /// `db::embeddings::tests::embedding_queries_never_read_the_vector_rows`.
 pub(crate) const RESULT_KEY_SQL: &str = "SELECT
             (SELECT COUNT(*) FROM title_embeddings WHERE model = ?1),
@@ -307,10 +326,12 @@ pub(crate) const RESULT_KEY_SQL: &str = "SELECT
             (SELECT COUNT(*) FROM user_ratings),
             (SELECT COALESCE(SUM(rating), 0) FROM user_ratings),
             (SELECT COALESCE(MAX(rated_at), '') FROM user_ratings),
-            (SELECT COUNT(*) FROM watch_history)";
+            (SELECT COUNT(*) FROM watch_history),
+            (SELECT COUNT(*) FROM rated_titles WHERE model = ?1),
+            (SELECT COALESCE(MAX(id), 0) FROM rated_titles WHERE model = ?1)";
 
 async fn result_key(pool: &SqlitePool) -> anyhow::Result<ResultKey> {
-    let row: (i64, i64, i64, i64, i64, i64, String, i64) = sqlx::query_as(RESULT_KEY_SQL)
+    let row: (i64, i64, i64, i64, i64, i64, String, i64, i64, i64) = sqlx::query_as(RESULT_KEY_SQL)
         .bind(EMBED_MODEL)
         .fetch_one(pool)
         .await?;
@@ -320,6 +341,8 @@ async fn result_key(pool: &SqlitePool) -> anyhow::Result<ResultKey> {
             max_embedded_id: row.1,
             titles: row.2,
             last_sync_id: row.3,
+            rated_embeddings: row.8,
+            max_rated_id: row.9,
         },
         ratings: row.4,
         rating_sum: row.5,
@@ -328,11 +351,16 @@ async fn result_key(pool: &SqlitePool) -> anyhow::Result<ResultKey> {
     })
 }
 
-/// Ratings of catalogue titles, and the ids to exclude (rated or watched titles).
+/// Every rating that can have a vector (see [`Rated`]), and the ids to exclude (rated
+/// or watched titles).
 async fn load_user_state(pool: &SqlitePool) -> anyhow::Result<(Vec<Rated>, HashSet<i64>)> {
     let rows: Vec<(i64, i64, String)> = sqlx::query_as(
         "SELECT t.id, r.rating, r.rated_at
-         FROM user_ratings r JOIN titles t ON t.imdb_id = r.imdb_id",
+         FROM user_ratings r JOIN titles t ON t.imdb_id = r.imdb_id
+         UNION ALL
+         SELECT -o.id, r.rating, r.rated_at
+         FROM user_ratings r JOIN rated_titles o ON o.imdb_id = r.imdb_id
+         WHERE NOT EXISTS (SELECT 1 FROM titles t WHERE t.imdb_id = r.imdb_id)",
     )
     .fetch_all(pool)
     .await?;
@@ -367,6 +395,7 @@ mod tests {
             s.ids.push(id);
             s.vecs.push(v);
         }
+        s.candidates = s.ids.len();
         s
     }
 
@@ -385,11 +414,14 @@ mod tests {
 
     #[test]
     fn vector_set_skips_mismatched_lengths() {
-        let s = VectorSet::build(vec![
-            (1, vec![1.0, 0.0]),
-            (2, vec![0.0, 1.0]),
-            (3, vec![1.0, 0.0, 0.0]),
-        ]);
+        let s = VectorSet::build(
+            vec![
+                (1, vec![1.0, 0.0]),
+                (2, vec![0.0, 1.0]),
+                (3, vec![1.0, 0.0, 0.0]),
+            ],
+            vec![],
+        );
         assert!(!s.index.contains_key(&3));
         assert!(s.index.contains_key(&1) && s.index.contains_key(&2));
     }
@@ -397,17 +429,20 @@ mod tests {
     #[test]
     fn vector_set_drops_zero_norm_after_centring() {
         // Identical vectors centre to zero and are all dropped.
-        let s = VectorSet::build(vec![(1, vec![1.0, 2.0]), (2, vec![1.0, 2.0])]);
+        let s = VectorSet::build(vec![(1, vec![1.0, 2.0]), (2, vec![1.0, 2.0])], vec![]);
         assert_eq!(s.ids, Vec::<i64>::new());
     }
 
     #[test]
     fn vector_set_is_unit_length() {
-        let s = VectorSet::build(vec![
-            (1, vec![3.0, 1.0]),
-            (2, vec![1.0, 5.0]),
-            (3, vec![0.0, 0.0]),
-        ]);
+        let s = VectorSet::build(
+            vec![
+                (1, vec![3.0, 1.0]),
+                (2, vec![1.0, 5.0]),
+                (3, vec![0.0, 0.0]),
+            ],
+            vec![],
+        );
         for v in &s.vecs {
             assert!((dot(v, v) - 1.0).abs() < 1e-5);
         }
@@ -416,13 +451,48 @@ mod tests {
     #[test]
     fn centring_separates_vectors_that_share_a_common_component() {
         // Raw cosines all ~0.99; after centring 1 and 2 point opposite ways.
-        let s = VectorSet::build(vec![
-            (1, vec![10.0, 1.0]),
-            (2, vec![10.0, -1.0]),
-            (3, vec![10.0, 0.0]),
-        ]);
+        let s = VectorSet::build(
+            vec![
+                (1, vec![10.0, 1.0]),
+                (2, vec![10.0, -1.0]),
+                (3, vec![10.0, 0.0]),
+            ],
+            vec![],
+        );
         let (a, b) = (&s.vecs[s.index[&1]], &s.vecs[s.index[&2]]);
         assert!(cosine(a, b) < -0.9);
+    }
+
+    #[test]
+    fn rated_titles_share_the_catalogue_centring_without_moving_it() {
+        let catalogue = || vec![(1, vec![3.0, 1.0]), (2, vec![1.0, 3.0])];
+        let alone = VectorSet::build(catalogue(), vec![]);
+        // Same vector as title 1, plus one of the wrong length.
+        let with = VectorSet::build(
+            catalogue(),
+            vec![(-7, vec![3.0, 1.0]), (-8, vec![1.0, 2.0, 3.0])],
+        );
+        assert_eq!(with.vecs[..2], alone.vecs[..]);
+        assert_eq!(with.vecs[with.index[&-7]], with.vecs[with.index[&1]]);
+        assert!(!with.index.contains_key(&-8));
+    }
+
+    #[test]
+    fn rated_titles_are_never_candidates() {
+        let set = VectorSet::build(
+            vec![(1, vec![3.0, 1.0]), (2, vec![1.0, 3.0])],
+            vec![
+                (-7, vec![3.0, 1.0]),
+                (-8, vec![3.0, 1.1]),
+                (-9, vec![3.0, 1.2]),
+            ],
+        );
+        let at = "2026-01-01 00:00:00";
+        let ratings = [rated(-7, 9, at), rated(-8, 9, at), rated(-9, 9, at)];
+        // Not listed as excluded: the set itself must keep them out.
+        let r = rank(&set, &ratings, &HashSet::new());
+        assert_eq!(r.ids, vec![1, 2]);
+        assert_eq!(r.basis, 3);
     }
 
     #[test]
@@ -600,7 +670,9 @@ mod tests {
 #[cfg(test)]
 mod service_tests {
     use super::*;
-    use crate::db::{embeddings, init_pool, user_data};
+    use crate::db::{embeddings, init_pool, rated_titles, user_data};
+    use crate::import::imdb_ratings::{RatedTitle, RatingImport};
+    use crate::models::TitleKind;
     use crate::services::embeddings::EMBED_MODEL;
     use sqlx::SqlitePool;
 
@@ -664,6 +736,57 @@ mod service_tests {
         let after_watch = svc.get(&pool).await.unwrap();
         assert_eq!(svc.computations(), 3);
         assert_eq!(after_watch.ids.len(), 1);
+    }
+
+    /// A rated title outside the catalogue, not embedded yet.
+    async fn rate_outside(pool: &SqlitePool, imdb: &str, rating: i64) {
+        user_data::import_ratings(
+            pool,
+            &[RatingImport {
+                imdb_id: imdb.into(),
+                rating,
+                rated_at: None,
+                title: Some(RatedTitle {
+                    title: imdb.into(),
+                    year: 2000,
+                    kind: TitleKind::Movie,
+                    genres: String::new(),
+                }),
+            }],
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn learns_from_ratings_outside_the_catalogue() {
+        let (pool, _dir) = fresh_pool().await;
+        let far = seed(&pool, "tt1", &[0.0, 1.0]).await;
+        let near = seed(&pool, "tt2", &[1.0, 0.0]).await;
+        for imdb in ["tt91", "tt92", "tt93"] {
+            rate_outside(&pool, imdb, 9).await;
+        }
+        let svc = ForYouService::new();
+        // No vectors yet, so nothing to learn from.
+        assert_eq!(svc.get(&pool).await.unwrap().basis, 0);
+
+        for t in rated_titles::missing_for_model(&pool, EMBED_MODEL)
+            .await
+            .unwrap()
+        {
+            rated_titles::set_vector(&pool, t.id, &[1.0, 0.1], EMBED_MODEL)
+                .await
+                .unwrap();
+        }
+        let r = svc.get(&pool).await.unwrap();
+        assert_eq!(r.basis, 3, "embedding them refreshes the cached result");
+        assert_eq!(r.ids, vec![near, far]);
+
+        // Once a title joins the catalogue its rating counts once, via the catalogue.
+        let joined = seed(&pool, "tt91", &[1.0, 0.1]).await;
+        let r = svc.get(&pool).await.unwrap();
+        assert_eq!(r.basis, 3);
+        assert!(!r.ids.contains(&joined), "already rated");
     }
 
     #[tokio::test]
