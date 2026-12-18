@@ -122,7 +122,9 @@ embedding template) and re-normalised. It is rebuilt only after a sync that chan
 titles or embeddings, not per request.
 
 **Ratings.** Ratings joined to catalogue titles present in the cache. (Since 2026-12-18 also
-ratings of titles outside the catalogue, via `rated_titles`; those are never recommended.)
+ratings of titles outside the catalogue, via `rated_titles`; those are never recommended.
+The ranking is now 75% this similarity and 25% public score, both as z-scores over the
+catalogue; the score is the mean of the title's `score` and AniList z-scores.)
 
 - Positives `P`: ratings 7–10, weight `w = (r − 6) / 4` (0.25..1).
 - Negatives `N`: ratings 1–4, weight `w = (5 − r) / 4` (0.25..1). 5–6 ignored.

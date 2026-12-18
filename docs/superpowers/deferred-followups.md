@@ -398,7 +398,7 @@ Homelab items that gate tuning and Phase 2 (need the live DB / a real MOTN key):
     10% 0.65, 25% 0.74, 35% 0.79, 50% 0.87. Titles kept from today's top 100: 92, 76,
     66, 52. The top 100's median IMDb votes go 29k (0%), 115k (25%), 215k (50%).
     Adding AniList moves none of this by 0.01 (14 rated titles have one). 25% with
-    AniList is the recommendation; not built (bead `cue-eel.13`).
+    AniList built 2026-12-18 (`FOR_YOU_SCORE_SHARE`, bead `cue-eel.13`).
   - Confirmed on the live vectors after the real upload (706 ratings, 405 of them
     outside the catalogue): AUC on catalogue titles 0.58 to 0.65 (gain 95% CI
     0.02-0.11), and 32 of the top 100 changed. Score shares 10 / 25 / 35 / 50% then

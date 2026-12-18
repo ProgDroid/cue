@@ -22,6 +22,9 @@ use crate::services::similarity::{centroid, dot};
 pub const FOR_YOU_K: usize = 5;
 /// Weight of the nearest-negative penalty.
 pub const FOR_YOU_LAMBDA: f32 = 0.5;
+/// Share of the ranking decided by the public score; the rest is similarity to the
+/// user's likes. Measured on real ratings, see `deferred-followups.md`, Sort orders (a).
+pub const FOR_YOU_SCORE_SHARE: f32 = 0.25;
 /// Most positives kept (highest weight, then most recent).
 pub const MAX_POSITIVES: usize = 300;
 /// Most negatives kept (highest weight, then most recent).
@@ -35,6 +38,8 @@ pub const MIN_BASIS: usize = 3;
 pub struct VectorSet {
     /// How many leading entries are catalogue titles, the only ones ever ranked.
     pub candidates: usize,
+    /// Public-score z-score per catalogue id, see [`quality`]; unscored titles are absent.
+    pub quality: HashMap<i64, f32>,
     pub ids: Vec<i64>,
     pub index: HashMap<i64, usize>,
     pub vecs: Vec<Vec<f32>>,
@@ -189,8 +194,9 @@ pub(crate) fn candidate_score(
     FOR_YOU_LAMBDA.mul_add(-neg, pos)
 }
 
-/// Rank every candidate (catalogue titles in `set`, not in `excluded`) for the given ratings.
-/// Fewer than `MIN_BASIS` positives yields no ids.
+/// Rank every candidate (catalogue titles in `set`, not in `excluded`) for the ratings.
+///
+/// Similarity to what the user likes, plus `FOR_YOU_SCORE_SHARE` of public score. Fewer than `MIN_BASIS` positives yields no ids.
 #[must_use]
 #[allow(clippy::implicit_hasher)] // fixed interface: callers always pass the default hasher
 pub fn rank(set: &VectorSet, ratings: &[Rated], excluded: &HashSet<i64>) -> ForYouResult {
@@ -205,19 +211,68 @@ pub fn rank(set: &VectorSet, ratings: &[Rated], excluded: &HashSet<i64>) -> ForY
     let positives: Vec<(&[f32], f32)> = sel.positives.iter().map(vec_of).collect();
     let negatives: Vec<(&[f32], f32)> = sel.negatives.iter().map(vec_of).collect();
 
-    let mut scored: Vec<(i64, f32)> = set
+    // Similarity is standardised over the whole catalogue, like `quality`, so the
+    // share means the same whatever the user has rated or watched.
+    let similarity: Vec<(i64, f32)> = set
         .ids
         .iter()
         .zip(&set.vecs)
         .take(set.candidates)
-        .filter(|(id, _)| !excluded.contains(id))
         .map(|(id, v)| (*id, candidate_score(v, &positives, &negatives)))
+        .collect();
+    let (mean, sd) = mean_sd(similarity.iter().map(|(_, s)| f64::from(*s)));
+    #[allow(clippy::cast_possible_truncation)] // cosine-sized
+    let (mean, sd) = (mean as f32, sd as f32);
+    let mut scored: Vec<(i64, f32)> = similarity
+        .into_iter()
+        .filter(|(id, _)| !excluded.contains(id))
+        .map(|(id, s)| {
+            let quality = set.quality.get(&id).copied().unwrap_or(0.0);
+            let z = (s - mean) / sd;
+            (
+                id,
+                z.mul_add(1.0 - FOR_YOU_SCORE_SHARE, FOR_YOU_SCORE_SHARE * quality),
+            )
+        })
         .collect();
     scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     ForYouResult {
         ids: scored.into_iter().map(|(id, _)| id).collect(),
         basis: sel.positive_count,
     }
+}
+
+/// Mean and standard deviation; a zero deviation is returned as 1 so that dividing
+/// by it leaves equal values at z = 0.
+#[allow(clippy::cast_precision_loss)] // counts are catalogue-sized
+fn mean_sd(values: impl Iterator<Item = f64> + Clone) -> (f64, f64) {
+    let n = values.clone().count().max(1) as f64;
+    let mean = values.clone().sum::<f64>() / n;
+    let sd = (values.map(|v| (v - mean).powi(2)).sum::<f64>() / n).sqrt();
+    (mean, if sd > f64::EPSILON { sd } else { 1.0 })
+}
+
+/// How well the public rates each title, from `(id, score, AniList score)` rows.
+///
+/// The mean of its z-scores within each source, since `AniList` runs higher. Titles
+/// with neither (0 counts as unscored) are left out, which ranks them as average.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)] // z-scores are small
+pub fn quality(rows: &[(i64, Option<f64>, Option<f64>)]) -> HashMap<i64, f32> {
+    let scored = |s: Option<f64>| s.filter(|v| *v > 0.0);
+    let (m1, sd1) = mean_sd(rows.iter().filter_map(|r| scored(r.1)));
+    let (m2, sd2) = mean_sd(rows.iter().filter_map(|r| scored(r.2)));
+    rows.iter()
+        .filter_map(|&(id, a, b)| {
+            let a = scored(a).map(|v| (v - m1) / sd1);
+            let b = scored(b).map(|v| (v - m2) / sd2);
+            let z = match (a, b) {
+                (Some(a), Some(b)) => f64::midpoint(a, b),
+                (a, b) => a.or(b)?,
+            };
+            Some((id, z as f32))
+        })
+        .collect()
 }
 
 /// Cache key for the vector set: changes whenever embeddings, titles or syncs do.
@@ -297,8 +352,19 @@ impl ForYouService {
                 let raw = embeddings::load_all(pool, EMBED_MODEL).await?;
                 let rated = rated_titles::load_all(pool, EMBED_MODEL).await?;
                 let rated = rated.into_iter().map(|(id, v)| (-id, v)).collect();
+                // Scores only change in a sync, and the key holds the last one. (AniList
+                // scores land just after it; a request in between waits a day for them.)
+                let scores: Vec<(i64, Option<f64>, Option<f64>)> =
+                    sqlx::query_as("SELECT id, score, anilist_score FROM titles")
+                        .fetch_all(pool)
+                        .await?;
                 let set = Arc::new(
-                    tokio::task::spawn_blocking(move || VectorSet::build(raw, rated)).await?,
+                    tokio::task::spawn_blocking(move || {
+                        let mut set = VectorSet::build(raw, rated);
+                        set.quality = quality(&scores);
+                        set
+                    })
+                    .await?,
                 );
                 self.vector_builds.fetch_add(1, Ordering::Relaxed);
                 cache.vectors = Some((key.vectors.clone(), Arc::clone(&set)));
@@ -493,6 +559,55 @@ mod tests {
         let r = rank(&set, &ratings, &HashSet::new());
         assert_eq!(r.ids, vec![1, 2]);
         assert_eq!(r.basis, 3);
+    }
+
+    #[test]
+    fn quality_averages_the_z_scores_of_the_sources_a_title_has() {
+        let q = quality(&[
+            (1, Some(4.0), None),
+            (2, Some(8.0), Some(9.0)),
+            (3, None, Some(7.0)),
+            (4, None, None),
+            (5, Some(0.0), None), // 0 means unscored
+        ]);
+        // Scores 4 and 8 are z -1 and +1; AniList 7 and 9 likewise.
+        let close = |id: i64, want: f32| (q[&id] - want).abs() < 1e-6;
+        assert!(close(1, -1.0) && close(2, 1.0) && close(3, -1.0), "{q:?}");
+        assert!(!q.contains_key(&4) && !q.contains_key(&5));
+    }
+
+    #[test]
+    fn quality_is_neutral_when_every_score_is_the_same() {
+        let q = quality(&[(1, Some(7.0), None), (2, Some(7.0), None)]);
+        assert_eq!(q, HashMap::from([(1, 0.0), (2, 0.0)]));
+    }
+
+    /// Ranks two candidates, 4 more similar to the likes than 5, with the given quality.
+    fn rank_two(quality_4: f32, quality_5: f32) -> Vec<i64> {
+        let mut set = VectorSet::default();
+        for (id, v) in [(4, at_cos(0.9)), (5, at_cos(0.1))] {
+            set.index.insert(id, set.ids.len());
+            set.ids.push(id);
+            set.vecs.push(v);
+        }
+        set.candidates = 2;
+        for id in [-1, -2, -3] {
+            set.index.insert(id, set.ids.len());
+            set.ids.push(id);
+            set.vecs.push(vec![1.0, 0.0]);
+        }
+        set.quality = HashMap::from([(4, quality_4), (5, quality_5)]);
+        let at = "2026-01-01 00:00:00";
+        let ratings = [rated(-1, 9, at), rated(-2, 9, at), rated(-3, 9, at)];
+        rank(&set, &ratings, &HashSet::new()).ids
+    }
+
+    #[test]
+    fn public_score_counts_for_a_quarter() {
+        // Two candidates sit at similarity z +1 and -1, so the score's pull is
+        // exactly balanced at quality -3 and +3 when its share is 25%.
+        assert_eq!(rank_two(-2.9, 2.9), vec![4, 5]);
+        assert_eq!(rank_two(-3.1, 3.1), vec![5, 4]);
     }
 
     #[test]
@@ -787,6 +902,29 @@ mod service_tests {
         let r = svc.get(&pool).await.unwrap();
         assert_eq!(r.basis, 3);
         assert!(!r.ids.contains(&joined), "already rated");
+    }
+
+    #[tokio::test]
+    async fn equally_similar_titles_rank_by_public_score() {
+        let (pool, _dir) = fresh_pool().await;
+        seed_catalogue(&pool).await;
+        let plain = seed(&pool, "tt7", &[0.5, 0.5, 0.0]).await;
+        let acclaimed = seed(&pool, "tt8", &[0.5, 0.5, 0.0]).await;
+        let anime = seed(&pool, "tt9", &[0.5, 0.5, 0.0]).await;
+        sqlx::query(
+            "UPDATE titles SET score = CASE id WHEN ?1 THEN 5.0 WHEN ?2 THEN 9.0 END,
+                 anilist_score = CASE id WHEN ?3 THEN 8.0 WHEN ?1 THEN 6.0 END",
+        )
+        .bind(plain)
+        .bind(acclaimed)
+        .bind(anime)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let ids = ForYouService::new().get(&pool).await.unwrap().ids;
+        let pos = |id| ids.iter().position(|i| *i == id).unwrap();
+        assert!(pos(acclaimed) < pos(plain));
+        assert!(pos(anime) < pos(plain), "AniList counts too");
     }
 
     #[tokio::test]
