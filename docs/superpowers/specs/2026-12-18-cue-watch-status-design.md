@@ -1,0 +1,93 @@
+# cue: watch status, new episodes and the To watch filter
+
+**Date:** 2026-12-18
+**Status:** Design approved by the user in conversation ("agree with this design, go for it")
+**Bead:** `cue-687`
+**Replaces:** W4 of `2026-06-23-cue-plex-watch-history-import-design.md` (one played episode = watched)
+
+## Why
+
+The user wants seen titles out of the way without losing shows that have more to watch.
+Today a show is watched for good after one Plex episode, a rating does not count as having
+seen something, nothing filters on it, and For you drops a finished show even when a new
+season arrives. The opposite mistake matters as much: a show he loves with nothing new
+available (DanDaDan between seasons) is not a good recommendation.
+
+## What he decided
+
+- **Watched means done with it:** finished, or consciously dropped. No separate Dropped
+  status; he does not want much to manage. Rating a show 4 or lower keeps it away for good.
+- **Three statuses:** Not seen, In progress, Watched. All can be set by hand.
+- **A rating, imported ones included, counts as Watched** unless the title is In progress.
+- **Plex:** some episodes played is In progress, all played is Watched.
+- **A finished show comes back only when an unseen episode is available**, not because it is
+  still running or a season was announced.
+- **The New episodes badge sits beside the watched tick**, it does not replace it.
+- **Filter:** Everything / To watch / Watched. To watch is Not seen, In progress, and Watched
+  with new episodes.
+
+## Rules
+
+**Status.** First match wins:
+1. The choice made in cue, unless Plex was played after it. One exception: a rating newer
+   than a "Not seen" choice makes it Watched.
+2. The newer of Plex and the AniList list.
+3. A rating: Watched.
+4. Not seen.
+
+AniList: Watching and Paused are In progress; Completed, Dropped and Rewatching are Watched.
+A show has several AniList entries, so any In progress one makes the show In progress.
+
+**New episodes.** A Watched title has the badge when an episode arrived after the latest of:
+the choice in cue, the Plex play, the AniList update, the rating. Never when rated 4 or lower.
+Pressing Watched again records a new choice, which clears it.
+
+**Arrivals** come from two places:
+- *Disney+ and Crunchyroll:* one more nightly question to the streaming service, "episodes
+  added since". An arrival is ignored when the show last aired before the previous year:
+  that is an old show joining the service, not a new episode.
+- *Plex:* the show's episode count grew since the last sync. A fully played show that gains
+  an episode stays Watched, with the badge, until one of the new ones is played.
+
+**For you** ranks everything in To watch except titles rated 4 or lower. A rated title that is
+back in the running is not compared with itself.
+
+## Goals, non-goals, anti-goals
+
+- Goal: no weekly clicking. A show being followed stays In progress and needs nothing.
+- Non-goals: episode-level tracking, air dates, part-watched films from Plex, telling
+  which season is unseen.
+- Failure even if it works: recommending a show with nothing left to watch, or a badge on an
+  old show because it moved service.
+
+## Constraints
+
+- 500 streaming-service requests a month, about 66 used. The episode check is capped at 10
+  requests a night (25 changes each) and resumes the next night where it stopped.
+- A failed episode check must not fail the catalogue sync.
+- For you's speed on a cold disk: its cache key stays on small tables.
+
+## Approaches
+
+1. **Episode arrivals (chosen).** Exact about availability, covers both services with one
+   question, needs no idea of what is ongoing.
+2. **Episode totals growing.** Rejected: the service's totals include announced episodes.
+3. **Airing status from AniList.** Rejected: anime only, and "airing" is not "available".
+
+Storage: one small table of statuses per source, resolved when read, over writing a single
+final status. Clearing a rating or re-syncing a source then needs no undo logic.
+
+## Known limits
+
+- The service looks back 31 days, so older seasons of shows finished long ago are not
+  flagged on Disney+ or Crunchyroll.
+- Adding old seasons to Plex of a show already marked Watched shows the badge. One press
+  clears it.
+- Plex counts specials as episodes, so a show with unplayed specials stays In progress until
+  it is marked Watched.
+
+## My calls
+
+- A small table replaces `watch_history`; its season and episode columns were never used.
+- The filter starts on Everything and applies to Ask answers like the other filters.
+- The first episode check reaches back 30 days.
