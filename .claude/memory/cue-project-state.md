@@ -15,6 +15,7 @@ metadata:
 - sqlx 0.9 needs `AssertSqlSafe` around built SQL strings. Rust is pinned to 1.100.1 in three places (rust-toolchain.toml, tests.yml, Dockerfile).
 - **For you learns from all ratings** (`rated_titles`, migration 0012, `7d1f944`); the real export was uploaded 2026-12-18 (706 ratings). Leaving soon DROPPED (no expiry data for UK Disney+/Crunchyroll). Public scores incl. AniList decide 25% of the ranking (`5c819b7`, `FOR_YOU_SCORE_SHARE`); numbers in `deferred-followups.md`, Sort orders (a).
 - **Measuring ranking changes:** copy the live DB to `data/`, hold out ratings 5-fold, compare AUC for 8+ against 5-or-less. Local `bge-small-en-v1.5` (fastembed) reproduces the live vectors' AUC, and IMDb's public datasets supply metadata without a key. Always count ratings outside the catalogue: only 293 of 695 match it.
+- **The user's own AniList scores sync nightly** (`4c49540`, env `ANILIST_USERNAME`, `user_ratings.source`): no login needed unless the profile is private; seasons averaged; IMDb/cue ratings win. When the user says "AniList ratings/scores", ask or check whether they mean their own or the public ones: this session read it wrong once.
 - IMDb has no API for personal ratings and forbids scraping; re-export is the only route.
 - `cue-eel.9`: deployed; the missing-embedding query fell from 20-71 s to 1.2 s. The first For you call after a 04:00 sync is still to be timed.
 
