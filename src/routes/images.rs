@@ -27,6 +27,15 @@ impl Kind {
             Self::Backdrop => "SELECT backdrop_url, backdrop_plex FROM titles WHERE id = ?",
         }
     }
+
+    /// Width and height to request from Plex: the poster matches the 480 px variant
+    /// used for streaming titles.
+    const fn plex_size(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Poster => ("480", "720"),
+            Self::Backdrop => ("1280", "720"),
+        }
+    }
 }
 
 const CACHE: (&str, &str) = ("Cache-Control", "public, max-age=86400");
@@ -97,38 +106,65 @@ async fn serve(id: i64, kind: Kind, pool: &SqlitePool, art: &PlexArt) -> HttpRes
     let (Some(base), Some(token)) = (art.base_url.as_ref(), art.token.as_ref()) else {
         return HttpResponse::NotFound().finish();
     };
-    let upstream = format!(
-        "{}{}?X-Plex-Token={}",
-        base.trim_end_matches('/'),
-        path,
-        token
-    );
-    match proxy_client().get(&upstream).send().await {
-        Ok(resp) if resp.status().is_success() => {
-            let content_type = resp
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("image/jpeg")
-                .to_owned();
-            resp.bytes().await.map_or_else(
-                |_| HttpResponse::BadGateway().finish(),
-                |bytes| {
-                    HttpResponse::Ok()
-                        .insert_header(CACHE)
-                        .content_type(content_type)
-                        .body(bytes)
-                },
-            )
-        }
+    // Plex originals run to megabytes; ask for a display size, but a broken
+    // transcoder must not cost the artwork.
+    let base = base.trim_end_matches('/');
+    let (width, height) = kind.plex_size();
+    let mut image = fetch_plex(
+        &format!("{base}/photo/:/transcode"),
+        &[
+            ("url", path.as_str()),
+            ("width", width),
+            ("height", height),
+            ("minSize", "1"), // cover the box rather than fit inside it
+            ("upscale", "0"),
+            ("X-Plex-Token", token),
+        ],
+    )
+    .await;
+    if image.is_none() {
+        image = fetch_plex(&format!("{base}{path}"), &[("X-Plex-Token", token)]).await;
+    }
+    image.map_or_else(
+        || HttpResponse::BadGateway().finish(),
+        |(content_type, bytes)| {
+            HttpResponse::Ok()
+                .insert_header(CACHE)
+                .content_type(content_type)
+                .body(bytes)
+        },
+    )
+}
+
+/// GET an image from Plex as `(content type, body)`; `None`, logged, on any failure.
+async fn fetch_plex(url: &str, query: &[(&str, &str)]) -> Option<(String, web::Bytes)> {
+    let Ok(url) = reqwest::Url::parse_with_params(url, query) else {
+        tracing::warn!("Plex art URL is invalid");
+        return None;
+    };
+    // .without_url() strips the URL, which carries the X-Plex-Token, from errors.
+    let resp = match proxy_client().get(url).send().await {
+        Ok(resp) if resp.status().is_success() => resp,
         Ok(resp) => {
             tracing::warn!("Plex art upstream returned status {}", resp.status());
-            HttpResponse::BadGateway().finish()
+            return None;
         }
         Err(e) => {
-            // .without_url() strips the upstream URL — which carries the X-Plex-Token — from the error.
             tracing::warn!("Plex art upstream request failed: {}", e.without_url());
-            HttpResponse::BadGateway().finish()
+            return None;
+        }
+    };
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("image/jpeg")
+        .to_owned();
+    match resp.bytes().await {
+        Ok(bytes) => Some((content_type, bytes)),
+        Err(e) => {
+            tracing::warn!("Plex art body failed: {}", e.without_url());
+            None
         }
     }
 }
@@ -163,7 +199,7 @@ pub async fn backdrop(
 
 #[cfg(test)]
 mod tests {
-    use actix_web::{test, web, App};
+    use actix_web::{test, web, App, HttpResponse};
     use sqlx::SqlitePool;
 
     use crate::db::init_pool;
@@ -253,6 +289,91 @@ mod tests {
             .to_request();
         let resp = test::call_service(&app, req).await;
         assert_eq!(resp.status().as_u16(), 404);
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Transcode {
+        url: String,
+        width: u32,
+        height: u32,
+        #[serde(rename = "X-Plex-Token")]
+        token: String,
+    }
+
+    /// A stand-in Plex server; its body says which route and size served the image.
+    fn fake_plex(transcoder_works: bool) -> String {
+        let server = actix_web::HttpServer::new(move || {
+            App::new()
+                .route(
+                    "/photo/:/transcode",
+                    web::get().to(move |q: web::Query<Transcode>| async move {
+                        if !transcoder_works {
+                            return HttpResponse::InternalServerError().finish();
+                        }
+                        assert_eq!(q.token, "tok");
+                        HttpResponse::Ok()
+                            .content_type("image/jpeg")
+                            .body(format!("{} {}x{}", q.url, q.width, q.height))
+                    }),
+                )
+                .route(
+                    "/library/metadata/7/{kind}/1",
+                    web::get().to(|| async { HttpResponse::Ok().body("original") }),
+                )
+        })
+        .workers(1)
+        .bind("127.0.0.1:0")
+        .unwrap();
+        let base = format!("http://{}", server.addrs()[0]);
+        actix_web::rt::spawn(server.run());
+        base
+    }
+
+    #[allow(clippy::future_not_send)] // Actix test services are single-threaded.
+    async fn plex_art(base_url: String, kind: &str) -> (u16, String) {
+        let (pool, _dir, id) = pool_with_title(None, None).await;
+        sqlx::query("UPDATE titles SET poster_plex = '/library/metadata/7/thumb/1', backdrop_plex = '/library/metadata/7/art/1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(pool))
+                .app_data(web::Data::new(PlexArt {
+                    base_url: Some(base_url),
+                    token: Some("tok".into()),
+                }))
+                .configure(routes::configure),
+        )
+        .await;
+        let req = test::TestRequest::get()
+            .uri(&format!("/api/titles/{id}/{kind}"))
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        let status = resp.status().as_u16();
+        let body = test::read_body(resp).await;
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    #[actix_web::test]
+    async fn plex_art_is_fetched_resized() {
+        let base = fake_plex(true);
+        assert_eq!(
+            plex_art(base.clone(), "poster").await,
+            (200, "/library/metadata/7/thumb/1 480x720".into())
+        );
+        assert_eq!(
+            plex_art(base, "backdrop").await,
+            (200, "/library/metadata/7/art/1 1280x720".into())
+        );
+    }
+
+    #[actix_web::test]
+    async fn plex_art_falls_back_to_the_original_when_resizing_fails() {
+        assert_eq!(
+            plex_art(fake_plex(false), "poster").await,
+            (200, "original".into())
+        );
     }
 
     #[actix_web::test]

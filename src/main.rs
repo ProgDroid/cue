@@ -147,7 +147,9 @@ async fn main() -> std::io::Result<()> {
         if let Some(e) = &embedder_for_import {
             app = app.app_data(web::Data::from(e.clone()));
         }
-        app.app_data(web::Data::new(pool.clone()))
+        // Leaves images alone; mostly for /api/catalogue (over 1 MB of JSON) and the JS.
+        app.wrap(actix_web::middleware::Compress::default())
+            .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(engine.clone()))
             .app_data(web::Data::new(for_you.clone()))
             .app_data(web::Data::new(runner.clone()))
