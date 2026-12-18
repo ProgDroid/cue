@@ -32,18 +32,18 @@ pub fn rating_json_config() -> web::JsonConfig {
 }
 
 /// Resolve the title id to its key, or return the appropriate early response
-/// (404 unknown title, 422 no `imdb_id`, 500 on DB error).
-async fn resolve_or_respond(pool: &SqlitePool, id: i64) -> Result<String, HttpResponse> {
+/// (404 unknown title, 422 no `imdb_id`, 500 on DB error). The response is boxed
+/// because `HttpResponse` is large for an `Err` variant.
+async fn resolve_or_respond(pool: &SqlitePool, id: i64) -> Result<String, Box<HttpResponse>> {
     match user_data::resolve_key(pool, id).await {
         Ok(KeyLookup::Key(k)) => Ok(k),
-        Ok(KeyLookup::NoImdbId) => {
-            Err(HttpResponse::UnprocessableEntity()
-                .json(serde_json::json!({ "error": "no_imdb_id" })))
-        }
-        Ok(KeyLookup::NotFound) => Err(HttpResponse::NotFound().finish()),
+        Ok(KeyLookup::NoImdbId) => Err(HttpResponse::UnprocessableEntity()
+            .json(serde_json::json!({ "error": "no_imdb_id" }))
+            .into()),
+        Ok(KeyLookup::NotFound) => Err(HttpResponse::NotFound().finish().into()),
         Err(e) => {
             tracing::error!("resolve_key failed: {e:#}");
-            Err(HttpResponse::InternalServerError().finish())
+            Err(HttpResponse::InternalServerError().finish().into())
         }
     }
 }
@@ -61,7 +61,7 @@ pub async fn set_rating(
     }
     let key = match resolve_or_respond(pool.get_ref(), path.into_inner()).await {
         Ok(k) => k,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
     match user_data::set_rating(pool.get_ref(), &key, i64::from(rating)).await {
         Ok(()) => HttpResponse::Ok().json(serde_json::json!({ "rating": rating })),
@@ -76,7 +76,7 @@ pub async fn set_rating(
 pub async fn clear_rating(pool: web::Data<SqlitePool>, path: web::Path<i64>) -> impl Responder {
     let key = match resolve_or_respond(pool.get_ref(), path.into_inner()).await {
         Ok(k) => k,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
     match user_data::clear_rating(pool.get_ref(), &key).await {
         Ok(()) => HttpResponse::Ok().json(serde_json::json!({ "rating": null })),
@@ -96,7 +96,7 @@ pub async fn set_watched(
     let watched = body.watched;
     let key = match resolve_or_respond(pool.get_ref(), path.into_inner()).await {
         Ok(k) => k,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
     match user_data::set_watched(pool.get_ref(), &key, watched).await {
         Ok(()) => HttpResponse::Ok().json(serde_json::json!({ "watched": watched })),

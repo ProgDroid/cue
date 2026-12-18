@@ -134,7 +134,7 @@ mod tests {
     /// Plan lines that read `title_embeddings` (by name or as alias `e`).
     async fn embedding_plan_lines(pool: &SqlitePool, sql: &str) -> Vec<String> {
         let rows: Vec<(i64, i64, i64, String)> =
-            sqlx::query_as(&format!("EXPLAIN QUERY PLAN {sql}"))
+            sqlx::query_as(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
                 .bind("m")
                 .fetch_all(pool)
                 .await

@@ -250,7 +250,8 @@ pub async fn prune_orphans_scoped(
         "DELETE FROM titles WHERE id NOT IN \
          (SELECT title_id FROM title_services WHERE service IN ({placeholders}))"
     );
-    let mut q = sqlx::query(&sql);
+    // Safe: only "?" placeholders are interpolated; the service names are bound.
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
     for svc in touched_services {
         q = q.bind(*svc);
     }

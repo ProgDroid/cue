@@ -13,27 +13,26 @@ const PLACEHOLDER: &str = "<!doctype html><meta charset=utf-8><title>cue</title>
 /// falls back to `index.html` (SPA client routing); otherwise an inline
 /// placeholder (frontend not built yet). Rejects `..` traversal.
 #[allow(clippy::future_not_send)] // Actix handlers run on a single-threaded runtime.
+#[allow(clippy::unused_async)] // Actix handlers must be async; opening a local file is sync.
 pub async fn serve_spa(req: HttpRequest, dir: web::Data<StaticDir>) -> impl Responder {
     let base = std::path::Path::new(&dir.0);
     let rel = req.path().trim_start_matches('/');
 
     // Reject path traversal before touching the filesystem.
     if !rel.is_empty() && !rel.contains("..") {
-        if let Ok(file) = NamedFile::open_async(base.join(rel)).await {
+        if let Ok(file) = NamedFile::open(base.join(rel)) {
             return file.into_response(&req);
         }
     }
 
-    NamedFile::open_async(base.join("index.html"))
-        .await
-        .map_or_else(
-            |_| {
-                HttpResponse::Ok()
-                    .content_type("text/html; charset=utf-8")
-                    .body(PLACEHOLDER)
-            },
-            |file| file.into_response(&req),
-        )
+    NamedFile::open(base.join("index.html")).map_or_else(
+        |_| {
+            HttpResponse::Ok()
+                .content_type("text/html; charset=utf-8")
+                .body(PLACEHOLDER)
+        },
+        |file| file.into_response(&req),
+    )
 }
 
 #[cfg(test)]
