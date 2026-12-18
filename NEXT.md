@@ -1,9 +1,9 @@
 # NEXT
 
 ## Where we are
-Everything planned is built. "For you" learns from all 706 of your IMDb ratings, with
-public scores deciding 25% of it. Published but not on the server yet: your own AniList
-ratings, read from your list at every sync (81 titles, seasons averaged).
+Everything planned is built and on the server. "For you" learns from all 706 of your IMDb
+ratings plus 60 from AniList, read from your list at every sync, with public scores
+deciding 25% of it. One check is left: how fast "For you" opens after a night's sync.
 
 ## How to run
 - Backend tests: `cargo test`. Lint gate: `cargo clippy --all-targets -- -D warnings`.
@@ -16,9 +16,7 @@ view with description, cast, ratings and "Watch on" buttons that open Disney+,
 Crunchyroll or your Plex web app on that title. Ratings and watched marks stick.
 
 ## Try this
-- Set `ANILIST_USERNAME` next to cue's other settings, pull the new image, recreate the
-  container and start a sync from Settings. Then open an anime you rated on AniList but
-  not on IMDb: your rating should be there.
+- Open an anime you rated on AniList but not on IMDb: your rating should be there.
 - After the next 04:00 sync, open "For you" (the
   sort menu). It should appear in about a second, not twenty.
 - Go to Settings: the sync status card should also load straight away.
@@ -31,8 +29,6 @@ Crunchyroll or your Plex web app on that title. Ratings and watched marks stick.
   override it for good.
 - Initial D shows no AniList score (known, in the backlog).
 - Plex posters are resized by your Plex server; the first view of each may take a moment.
-- About 400 titles show a score of 0 until the first sync after the update, then no score
-  or their AniList score.
 - AniList scores refresh once a week, as part of the nightly sync.
 - There is no login: anyone who can reach the server can use it.
 
