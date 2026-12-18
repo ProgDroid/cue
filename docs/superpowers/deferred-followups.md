@@ -381,8 +381,17 @@ Homelab items that gate tuning and Phase 2 (need the live DB / a real MOTN key):
     ratings: correlation 0.73, 8 of 293 equal). Adding it, both terms divided by
     their catalogue-wide standard deviation, at weight 0.5 / 1 / 1.5 gives AUC
     0.67 / 0.76 / 0.82 and 9+ percentile 93 / 95 / 96.
-  - Limits: one user, only 28 titles rated 5 or less, and people choose what they
-    rate, so the score's edge is probably smaller on unseen titles.
+  - Re-measured on all 695 imported ratings (the 293 above are only those in the
+    catalogue; 90 ratings are 5 or less, not 28) with IMDb's public scores: AUC
+    0.976, and 0.975 on the 402 titles outside the catalogue.
+  - For you ignores those 402 ratings (no vector). Using them lifts AUC from 0.56 to
+    0.63 over all rated titles (gain 95% CI 0.03-0.11); on catalogue titles alone
+    0.56 to 0.60 (CI -0.01 to 0.09). Local bge-small model, which matches the live
+    vectors' 0.56. Text was title, year, kind and genres for the outside titles.
+  - The MOTN score is not IMDb's: correlation 0.34 over the catalogue, 0.98 above
+    100k votes, about 0 below 1,000 votes, where it runs 1.5-3 points lower. A score
+    term therefore also favours popular titles. 397 titles hold 0.0 for "no score".
+  - Limits: one user, and people choose what they rate.
 - **(b) Time a For you recompute after a rating.** Fallback if too slow:
   per-title top-50 neighbour lists.
   **2026-12-17: the ranking is fast; the cache key was slow.** First
@@ -403,7 +412,9 @@ Homelab items that gate tuning and Phase 2 (need the live DB / a real MOTN key):
   17 December, all delta runs: ~66/month. 66 + ~30 (popularity) + a 340-request
   re-seed = 436, under 500. Only the current month is visible to the API.
 - **(d) Run the spec §10 `expiring` curl** to clear the Leaving soon gate.
-  Still open (bead `cue-1ue`): needs the MOTN key on the server.
+  2026-12-18: returned 0 changes, which is not conclusive: `include_unknown_dates`
+  defaults to false, so undated expiries are left out. Still open (bead `cue-1ue`):
+  repeat with it set to true, and once with `catalogs=netflix` as a control.
 
 ### Deferred minors (sort orders Phase 1)
 
