@@ -2,16 +2,15 @@
 
 ## Where we are
 Everything planned is built, including the October sort orders (Relevance, Trending,
-For you). Today's live check of the home server found most features working on real
-data, and found why "For you" took about 20 seconds the first time you opened it after
-each nightly sync. That is fixed in code and pushed. It is live once the server pulls
-the new image.
+For you). The "For you" speed fix is on the server since 18 December. A security update
+is published but not on the server yet: it clears 32 known vulnerabilities in the Rust
+libraries and 18 in the Docker image. Nothing should look or behave differently.
 
 ## How to run
 - Backend tests: `cargo test`. Lint gate: `cargo clippy --all-targets -- -D warnings`.
 - Frontend tests: `cd frontend && npm test`; build with `npm run build`.
-- Server: pull `ghcr.io/progdroid/cue:latest` and restart the compose stack. The new
-  image adds one small database index on start-up (migration 0011).
+- Server: pull `ghcr.io/progdroid/cue:latest` and restart the compose stack. This update
+  has no database changes.
 
 ## How it behaves
 The catalogue loads all ~5,600 titles in well under a second. A title opens a detail
@@ -19,7 +18,8 @@ view with description, cast, ratings and "Watch on" buttons that open Disney+,
 Crunchyroll or your Plex web app on that title. Ratings and watched marks stick.
 
 ## Try this
-- After the new image is running and the next 04:00 sync has run, open "For you" (the
+- Pull the new image and restart. Check your ratings and watched marks are still there.
+- After the next 04:00 sync, open "For you" (the
   sort menu). It should appear in about a second, not twenty.
 - Go to Settings: the sync status card should also load straight away.
 - Scroll far down the library, open a title, press back. Do you land where you were?
@@ -35,6 +35,7 @@ Crunchyroll or your Plex web app on that title. Ratings and watched marks stick.
 - "For you" is still slow on the first open after a sync.
 - Back from a title does not return you to the same place in the grid.
 - The rating filter misbehaves.
+- Anything looks different after the security update.
 
 ## Housekeeping
 - Two checks need you, because only the server holds the streaming-catalogue key:
@@ -47,7 +48,6 @@ Crunchyroll or your Plex web app on that title. Ratings and watched marks stick.
 
 ## Known rough edges
 - The catalogue response is not compressed (1.4 MB per load).
-- The Rust version is not pinned, so a new release can add lint errors (it did today).
 - Two other database reads in the nightly sync are slow on a cold disk (reading the
   streaming-catalogue cache, 4-7 s). Harmless at 4 am.
 
