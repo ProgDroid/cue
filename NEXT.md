@@ -29,6 +29,7 @@ Crunchyroll or your Plex web app on that title. Ratings and watched marks stick.
 ## Things you might notice
 - Initial D shows no AniList score (known, in the backlog).
 - Plex posters can load slower than streaming ones: they are sent at full size.
+- About 400 streaming titles show a score of 0: it means "no score" (to be fixed).
 - AniList scores are fetched once and not refreshed (on purpose, for now).
 - There is no login: anyone who can reach the server can use it.
 
@@ -39,14 +40,16 @@ Crunchyroll or your Plex web app on that title. Ratings and watched marks stick.
 - Anything looks different after the security update.
 
 ## Housekeeping
-- Decide whether "For you" should also weigh public scores (recommended: yes, equally).
-- One check needs you, because only the server holds the streaming-catalogue key. Run this
-  there and paste me the result (it uses 1 of the 500 monthly requests). It decides
-  whether a "Leaving soon" badge is possible:
+- Decide how to improve "For you": learn from the 402 ratings it ignores (titles not on
+  your services), weigh public scores, or both.
+- The "Leaving soon" check came back empty, but it leaves out titles with no exact date.
+  Run this on the server and paste me the result (2 of the 500 monthly requests):
   ```sh
   KEY=$(docker exec cue printenv MOTN_API_KEY)
-  curl -s -H "X-API-Key: $KEY" "https://api.movieofthenight.com/v4/changes?country=gb&catalogs=disney,crunchyroll&change_type=expiring&item_type=show" -o /tmp/motn-expiring.json
-  jq '{n: (.changes|length), dated: ([.changes[]|select(.timestamp)]|length), hasMore}' /tmp/motn-expiring.json
+  for c in disney,crunchyroll netflix; do
+    curl -s -H "X-API-Key: $KEY" "https://api.movieofthenight.com/v4/changes?country=gb&catalogs=$c&change_type=expiring&item_type=show&include_unknown_dates=true" -o /tmp/motn-$c.json
+    jq -c --arg c "$c" '{c: $c, n: (.changes|length), dated: ([.changes[]|select(.timestamp)]|length), hasMore}' /tmp/motn-$c.json
+  done
   ```
 - To test the IMDb import for real, export your ratings from IMDb and upload the CSV in
   Settings.
