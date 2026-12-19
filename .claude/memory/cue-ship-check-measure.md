@@ -16,6 +16,7 @@ metadata:
 
 **Checking the live server**
 - Portainer MCP, GET only: container inspect (image label `org.opencontainers.image.revision` = deployed commit) and logs. Inspect sometimes fails with "outputSchema defined": retry it, or read the version from the log lines.
+- **Checking badges and statuses without the database:** `/api/catalogue` gives every title's status, badge and rating, and AniList's public `airingSchedules` (about 11 pages a month) says what really aired; match the two locally. A Watched show that aired without a badge is a lead, not a bug: ask whether he rated or updated it recently, because the API does not show the dates.
 - For slowness read the log first: sqlx logs slow statements with SQL and time.
 
 **Testing an upgrade locally**

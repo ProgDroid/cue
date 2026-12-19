@@ -7,13 +7,14 @@ metadata:
   modified: 2026-12-17T21:07:26.136Z
 ---
 
-## Latest (2026-12-18, evening): watch status pushed to main; check the server for whether it is deployed
+## Latest (2026-12-19): watch status live on the server, statuses confirmed, no New episodes badge seen yet
 
 Bead `cue-687` (closed); design and the user's rulings in `docs/superpowers/specs/2026-12-18-cue-watch-status-design.md`. Live checks after the deploy: `cue-bm9.11`.
 
 - **His definition:** Watched = done with it (finished or dropped). He wants little to manage: no Dropped status in cue, rating 4 or lower keeps a show away, AniList's Dropped is honoured.
 - **A show with nothing left to watch must not be recommended**, even one he loves (DanDaDan between seasons). Judge new ideas for For you against that.
-- **Unverified:** real Plex episode counts, how many new episodes a night the streaming service reports, and how late it reports them.
+- **Confirmed live (2026-12-19):** statuses look right on the real library, and For you is exactly To watch minus rated 4 or lower.
+- **Still unverified:** no badge has ever appeared on real data. The one candidate, The Apothecary Diaries, rightly had none: he had finished season 3 and rated it that day. Also open: whether the episode check keeps up (first run 196 arrivals), and how late episodes are reported.
 
 ## Earlier on 2026-12-18: For you reworked, all live on the server
 
