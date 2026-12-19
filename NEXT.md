@@ -1,16 +1,16 @@
 # NEXT
 
 ## Where we are
-Watch status is built, tested and pushed to `main`, ready for you to deploy. Each title is
-now Not seen, In progress or Watched, and a finished show comes back only when there is an
-episode you have not seen. It has not met your real Plex, AniList or streaming data yet. Still open from before: how fast "For you" opens after a night's sync.
+Watch status is live on your server. Each title is now Not seen, In progress or Watched, and
+a finished show comes back only when there is an episode you have not seen. The statuses look
+right on your real library. No New episodes badge has appeared yet, so that part is unproven.
+Still open from before: how fast "For you" opens after a night's sync.
 
 ## How to run
 - Backend tests: `cargo test`. Lint gate: `cargo clippy --all-targets -- -D warnings`.
 - Frontend tests: `cd frontend && npm test`; build with `npm run build`.
-- Server: copy the database first (this update changes it, and the older version will not
-  start on the changed one), then pull `ghcr.io/progdroid/cue:latest` and restart the
-  compose stack.
+- Server: pull `ghcr.io/progdroid/cue:latest` and restart the compose stack. Keep the
+  database copy you made before this update: an older version will not start on the new one.
 
 ## How it behaves
 The catalogue loads all ~5,600 titles in well under a second. A title opens a detail
@@ -20,8 +20,6 @@ Rating something counts as Watched. Plex and your AniList list set the status to
 newest of those and your own choice wins. "To watch" hides what you are done with.
 
 ## Try this
-- After deploying, go to Settings and press Sync now once. Until then, shows watched only on
-  Plex appear as Not seen.
 - Press "To watch" above the grid: nothing you are done with should be there.
 - Open a show you are part-way through on Plex: it should say In progress.
 - Find DanDaDan. If you have rated it or marked it Watched, it should stay out of "To watch"
@@ -49,6 +47,8 @@ newest of those and your own choice wins. "To watch" hides what you are done wit
 - There is no login: anyone who can reach the server can use it.
 
 ## Tell me if
+- The Apothecary Diaries gets a badge in the next few days. You finished it, so it should not.
+- You see the first New episodes badge: which show, and was there really something new?
 - A show is in the wrong status, or has a New episodes badge with nothing new to watch.
 - A show got a new episode and no badge appeared within two or three days.
 - An AniList rating is missing, or sits on the wrong title.
@@ -68,6 +68,8 @@ newest of those and your own choice wins. "To watch" hides what you are done wit
   streaming-catalogue cache, 4-7 s). Harmless at 4 am.
 
 ## Feedback log
+- 2026-12-19: deployed and synced. The Apothecary Diaries having no badge is correct: season 3
+  was finished and rated the same day.
 - 2026-12-18: the latest changes "were fine". New question from testing: what should happen to
   watched or rated shows that are still running.
 - 2026-12-18: Plex posters look good and "loading cue feels snappy".
