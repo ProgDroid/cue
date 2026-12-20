@@ -3,14 +3,18 @@
 ## Where we are
 Watch status is live on your server. Each title is now Not seen, In progress or Watched, and
 a finished show comes back only when there is an episode you have not seen. The statuses look
-right on your real library. No New episodes badge has appeared yet, so that part is unproven.
-Still open from before: how fast "For you" opens after a night's sync.
+right on your real library.
+
+"For you" was still slow on the first open after a night's sync (37 seconds). That is now
+fixed and pushed, but not yet on your server. No New episodes badge has appeared. For
+Disney+ and Crunchyroll probably none can yet: the nightly check for new episodes is still
+working through older changes. That is the suggested next task. Plex is not affected.
 
 ## How to run
 - Backend tests: `cargo test`. Lint gate: `cargo clippy --all-targets -- -D warnings`.
 - Frontend tests: `cd frontend && npm test`; build with `npm run build`.
-- Server: pull `ghcr.io/progdroid/cue:latest` and restart the compose stack. Keep the
-  database copy you made before this update: an older version will not start on the new one.
+- Server: pull `ghcr.io/progdroid/cue:latest` and restart the compose stack. This update
+  changes nothing in the database, so no copy is needed first.
 
 ## How it behaves
 The catalogue loads all ~5,600 titles in well under a second. A title opens a detail
@@ -24,16 +28,17 @@ newest of those and your own choice wins. "To watch" hides what you are done wit
 - Open a show you are part-way through on Plex: it should say In progress.
 - Find DanDaDan. If you have rated it or marked it Watched, it should stay out of "To watch"
   and "For you" until the new season is out.
-- When a finished show gets an episode, look for the New episodes badge. Press Watched
-  again to clear it.
 - Open an anime you rated on AniList but not on IMDb: your rating should be there.
-- After the next 04:00 sync, open "For you" (the
-  sort menu). It should appear in about a second, not twenty.
+- After updating, leave "For you" closed until the next session has timed it after a 04:00
+  sync. From then on it should open in about a second, every day.
+- Open any title first thing in the morning: "More like this" should fill in at once too.
 - Go to Settings: the sync status card should also load straight away.
 - Scroll far down the library, open a title, press back. Do you land where you were?
 - Set the rating filter to 8+: the grid should narrow to highly rated titles.
 
 ## Things you might notice
+- No New episodes badge for current Disney+ or Crunchyroll episodes, until the episode check
+  is fixed. A missing badge is not worth reporting yet.
 - A show with unplayed specials on Plex stays In progress until you press Watched.
 - Seasons that came out more than a month ago do not get the badge on Disney+ or
   Crunchyroll.
@@ -50,7 +55,6 @@ newest of those and your own choice wins. "To watch" hides what you are done wit
 - The Apothecary Diaries gets a badge in the next few days. You finished it, so it should not.
 - You see the first New episodes badge: which show, and was there really something new?
 - A show is in the wrong status, or has a New episodes badge with nothing new to watch.
-- A show got a new episode and no badge appeared within two or three days.
 - An AniList rating is missing, or sits on the wrong title.
 - Any Plex poster is missing, blurry or oddly cropped.
 - "For you" feels too much like a list of popular titles, or lost something you liked.
@@ -68,6 +72,7 @@ newest of those and your own choice wins. "To watch" hides what you are done wit
   streaming-catalogue cache, 4-7 s). Harmless at 4 am.
 
 ## Feedback log
+- 2026-12-20: "last change was fine" (watch status).
 - 2026-12-19: deployed and synced. The Apothecary Diaries having no badge is correct: season 3
   was finished and rated the same day.
 - 2026-12-18: the latest changes "were fine". New question from testing: what should happen to
