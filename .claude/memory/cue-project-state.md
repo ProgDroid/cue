@@ -7,7 +7,7 @@ metadata:
   modified: 2026-12-17T21:07:26.136Z
 ---
 
-## Latest (2026-12-20: For you fixed a second time, episode check found behind). 2026-12-19: watch status live on the server, statuses confirmed, no New episodes badge seen yet
+## Latest (2026-12-20: For you fixed a second time, episode check fixed, neither confirmed by a 04:00 sync yet). 2026-12-19: watch status live on the server, statuses confirmed, no New episodes badge seen yet
 
 Bead `cue-687` (closed); design and the user's rulings in `docs/superpowers/specs/2026-12-18-cue-watch-status-design.md`. Live checks after the deploy: `cue-bm9.11`.
 
@@ -15,7 +15,8 @@ Bead `cue-687` (closed); design and the user's rulings in `docs/superpowers/spec
 - **A show with nothing left to watch must not be recommended**, even one he loves (DanDaDan between seasons). Judge new ideas for For you against that.
 - **Confirmed live (2026-12-19):** statuses look right on the real library, and For you is exactly To watch minus rated 4 or lower.
 - **Still unverified:** no badge has ever appeared on real data. The one candidate, The Apothecary Diaries, rightly had none: he had finished season 3 and rated it that day. How late episodes are reported is open too.
-- **The episode check is behind (2026-12-20, `cue-eel.17`, the suggested next task):** it used all 10 requests a night (59 to 83 in two syncs, 2 of each 12 being the catalogue delta) and stored 196, 30, then 0 arrivals. So no badge can appear for a current Disney+ or Crunchyroll episode yet, and at that rate the 160 cap stops it around 26 December until January. A missing badge says nothing about the badge rule until this is fixed. Why the pages are empty is a guess (shows the parser skips); nobody has looked at one.
+- **Episode check fixed 2026-12-20 (`cue-eel.17`), live proof pending (`cue-bm9.11`):** it read from 30 days back and three nights of requests never reached the present; now 7 days at most. Measured on real pages: the latest 2.5 days had about 10 ordinary new episodes a day, all Crunchyroll, but old seasons are listed again in bulk (37 Mob Psycho 100 episodes in one second, 12 of Dr. STONE season 3). Those re-listings made the old-show rule wrong: it must use the episode's own air year, not the show's last year, or a running show gives a false badge. Where the server's check had been stuck was never seen.
+- **If badges come late or wrong,** the alternative not taken is one lookup per finished show (`/shows/{imdb id}` with `series_granularity=episode`, `availableSince` per episode; documented, not tried). In the saved pages all Disney+ changes sat in one batch and the latest 2.5 days had none, so Disney+ may be reported in lumps and late, against a two-day grace.
 
 ## Earlier on 2026-12-18: For you reworked, all live on the server
 
