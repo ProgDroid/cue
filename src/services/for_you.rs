@@ -2,9 +2,9 @@
 //!
 //! The scoring half is pure (no I/O, no async): a mean-centred, normalised
 //! vector set and per-candidate top-k scoring against the user's ratings.
-//! [`ForYouService`] wraps it with I/O: it loads embeddings and ratings from
-//! `SQLite`, ranks in `spawn_blocking`, and caches the vector set and the
-//! ranking keyed on a data fingerprint.
+//! [`ForYouService`] wraps it with I/O: it takes embeddings from the shared
+//! [`VectorStore`] and ratings from `SQLite`, ranks in `spawn_blocking`, and caches
+//! the vector set and the ranking keyed on a data fingerprint.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,10 +14,11 @@ use serde::Serialize;
 use sqlx::{Row, SqlitePool};
 use tokio::sync::Mutex;
 
+use crate::db::rated_titles;
 use crate::db::watch_state::{self, DISLIKED_MAX};
-use crate::db::{embeddings, rated_titles};
 use crate::services::embeddings::EMBED_MODEL;
 use crate::services::similarity::{centroid, dot};
+use crate::services::vector_store::VectorStore;
 
 /// Number of nearest positives averaged into `pos(c)`.
 pub const FOR_YOU_K: usize = 5;
@@ -327,6 +328,7 @@ struct Cache {
 /// vector key changes and the ranking is recomputed only when the result key changes.
 #[derive(Default)]
 pub struct ForYouService {
+    vectors: Arc<VectorStore>,
     cache: Mutex<Cache>,
     computations: AtomicUsize,
     vector_builds: AtomicUsize,
@@ -334,8 +336,21 @@ pub struct ForYouService {
 
 impl ForYouService {
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(vectors: Arc<VectorStore>) -> Self {
+        Self {
+            vectors,
+            ..Self::default()
+        }
+    }
+
+    /// Compute and cache the ranking ahead of the first request: reading the vectors
+    /// from a cold disk took 35 s on the live server.
+    pub async fn warm(&self, pool: &SqlitePool) {
+        let started = std::time::Instant::now();
+        match self.get(pool).await {
+            Ok(_) => tracing::info!("for-you ready in {:.1?}", started.elapsed()),
+            Err(e) => tracing::error!("preparing for-you failed: {e:#}"),
+        }
     }
 
     /// Number of times a ranking was computed (test hook).
@@ -368,7 +383,7 @@ impl ForYouService {
         let set = match &cache.vectors {
             Some((k, set)) if *k == key.vectors => Arc::clone(set),
             _ => {
-                let raw = embeddings::load_all(pool, EMBED_MODEL).await?;
+                let raw = self.vectors.get(pool).await?;
                 let rated = rated_titles::load_all(pool, EMBED_MODEL).await?;
                 let rated = rated.into_iter().map(|(id, v)| (-id, v)).collect();
                 // Scores only change in a sync, and the key holds the last one. (AniList
@@ -379,7 +394,7 @@ impl ForYouService {
                         .await?;
                 let set = Arc::new(
                     tokio::task::spawn_blocking(move || {
-                        let mut set = VectorSet::build(raw, rated);
+                        let mut set = VectorSet::build(raw.to_vec(), rated);
                         set.quality = quality(&scores);
                         set
                     })
@@ -880,7 +895,7 @@ mod service_tests {
     async fn result_cache_hits_until_a_rating_changes() {
         let (pool, _dir) = fresh_pool().await;
         seed_catalogue(&pool).await;
-        let svc = ForYouService::new();
+        let svc = ForYouService::default();
         let first = svc.get(&pool).await.unwrap();
         let second = svc.get(&pool).await.unwrap();
         assert_eq!(first, second);
@@ -916,7 +931,7 @@ mod service_tests {
                     .unwrap()
             }
         };
-        let svc = ForYouService::new();
+        let svc = ForYouService::default();
         let tt1 = id("tt1").await;
         assert!(!svc.get(&pool).await.unwrap().ids.contains(&tt1));
 
@@ -979,7 +994,7 @@ mod service_tests {
         for imdb in ["tt91", "tt92", "tt93"] {
             rate_outside(&pool, imdb, 9).await;
         }
-        let svc = ForYouService::new();
+        let svc = ForYouService::default();
         // No vectors yet, so nothing to learn from.
         assert_eq!(svc.get(&pool).await.unwrap().basis, 0);
 
@@ -1019,7 +1034,7 @@ mod service_tests {
         .execute(&pool)
         .await
         .unwrap();
-        let ids = ForYouService::new().get(&pool).await.unwrap().ids;
+        let ids = ForYouService::default().get(&pool).await.unwrap().ids;
         let pos = |id| ids.iter().position(|i| *i == id).unwrap();
         assert!(pos(acclaimed) < pos(plain));
         assert!(pos(anime) < pos(plain), "AniList counts too");
@@ -1029,7 +1044,7 @@ mod service_tests {
     async fn vector_cache_rebuilds_after_new_embeddings() {
         let (pool, _dir) = fresh_pool().await;
         seed_catalogue(&pool).await;
-        let svc = ForYouService::new();
+        let svc = ForYouService::default();
         svc.get(&pool).await.unwrap();
         svc.get(&pool).await.unwrap();
         assert_eq!(svc.vector_builds(), 1);

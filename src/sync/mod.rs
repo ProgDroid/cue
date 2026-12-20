@@ -11,6 +11,7 @@ use crate::db::motn_meta::now_unix;
 use crate::db::{sync_runs, watch_state};
 use crate::models::{Service, TitleKind};
 use crate::services::embeddings::{backfill, Embedder};
+use crate::services::for_you::ForYouService;
 
 pub mod anilist;
 pub mod anilist_ratings;
@@ -272,6 +273,7 @@ pub struct SyncRunner {
     embedder: Option<Arc<dyn Embedder>>,
     anilist_dir: Option<std::path::PathBuf>,
     anilist_user: Option<String>,
+    for_you: Option<Arc<ForYouService>>,
     running: AtomicBool,
 }
 
@@ -283,6 +285,7 @@ impl SyncRunner {
         embedder: Option<Arc<dyn Embedder>>,
         anilist_dir: Option<std::path::PathBuf>,
         anilist_user: Option<String>,
+        for_you: Option<Arc<ForYouService>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             pool,
@@ -290,6 +293,7 @@ impl SyncRunner {
             embedder,
             anilist_dir,
             anilist_user,
+            for_you,
             running: AtomicBool::new(false),
         })
     }
@@ -334,6 +338,11 @@ impl SyncRunner {
                 }
             }
             me.running.store(false, Ordering::Release);
+            // Every sync invalidates what For you and Ask keep in memory. Reload it
+            // now, not when the user next opens either.
+            if let Some(for_you) = &me.for_you {
+                for_you.warm(&me.pool).await;
+            }
         });
         true
     }
@@ -773,7 +782,7 @@ mod orchestrator_tests {
         let (p, _dir) = pool().await;
         let gate = Arc::new(AtomicBool::new(false));
         let src = Arc::new(BlockingSource { gate: gate.clone() }) as Arc<dyn CatalogueSource>;
-        let runner = SyncRunner::new(p, vec![src], None, None, None);
+        let runner = SyncRunner::new(p, vec![src], None, None, None, None);
 
         // First start is accepted; its fetch() now blocks on the gate.
         assert!(runner.try_start(), "first start accepted");
@@ -794,5 +803,34 @@ mod orchestrator_tests {
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         }
         assert!(!runner.is_running(), "guard resets after the run completes");
+    }
+
+    #[tokio::test]
+    async fn a_sync_leaves_for_you_ready() {
+        let (p, _dir) = pool().await;
+        let plex = Arc::new(FakeSource {
+            name: "plex",
+            services: vec![Service::Plex],
+            result: Ok(vec![title("tt100", vec![Service::Plex])]),
+        }) as Arc<dyn CatalogueSource>;
+        let for_you = Arc::new(ForYouService::default());
+        let runner = SyncRunner::new(
+            p.clone(),
+            vec![plex],
+            None,
+            None,
+            None,
+            Some(Arc::clone(&for_you)),
+        );
+        assert!(runner.try_start());
+        for _ in 0..5_000 {
+            if for_you.computations() > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        assert_eq!(for_you.computations(), 1, "computed with no request");
+        for_you.get(&p).await.unwrap();
+        assert_eq!(for_you.computations(), 1, "the request reuses it");
     }
 }

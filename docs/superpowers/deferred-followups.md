@@ -415,8 +415,15 @@ Homelab items that gate tuning and Phase 2 (need the live DB / a real MOTN key):
   the top-50 neighbour-list fallback is not needed. Fixed by migration 0011 (a
   covering `(model, title_id)` index) plus a `NOT IN` rewrite of
   `missing_for_model`, which also took 20–71 s in every nightly sync. Guarded by
-  `embedding_queries_never_read_the_vector_rows`. Bead `cue-eel.9` closes once a
-  deployed build shows the first call fast.
+  `embedding_queries_never_read_the_vector_rows`.
+  **2026-12-20: that was only half of it.** On the deployed fix the first call after
+  the 04:00 sync took 37.3 s, 34.6 s of it in `load_all`'s vector read. The "under
+  0.7 s" above was measured right after the slow count had pulled the same pages into
+  memory; with the count fixed, the vector read became the cold one. Ask, similar and
+  the refine chips read all vectors on every request, so they had the same cost. Now
+  one in-memory `VectorStore` serves them all, reloaded after each sync and at
+  start-up. Bead `cue-eel.9` closes when the live log's `for-you ready in` line after
+  a 04:00 sync is followed by a fast first call.
 - **(c) After ~2 weeks, read `requestsThisMonth`** (Settings MOTN line) to clear
   the Phase 2 popularity gate.
   **2026-12-17: cleared.** `GET /api/sync/status` on the live server (image

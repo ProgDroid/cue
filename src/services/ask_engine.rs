@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use sqlx::SqlitePool;
 
-use crate::db::embeddings;
 use crate::services::anthropic::{AskAnswer, AskModel, Candidate};
-use crate::services::embeddings::{Embedder, EMBED_MODEL};
+use crate::services::embeddings::Embedder;
 use crate::services::similarity;
+use crate::services::vector_store::VectorStore;
 
 const CANDIDATE_CAP: usize = 150;
 
@@ -47,6 +47,7 @@ pub struct AskEngine {
     embedder: Option<Arc<dyn Embedder>>,
     model: Option<Arc<dyn AskModel>>,
     light_axis: Option<Vec<f32>>,
+    vectors: Arc<VectorStore>,
 }
 
 impl AskEngine {
@@ -62,7 +63,15 @@ impl AskEngine {
             embedder,
             model,
             light_axis,
+            vectors: Arc::default(),
         }
+    }
+
+    /// Share the in-memory vectors with the rest of the app.
+    #[must_use]
+    pub fn with_vectors(mut self, vectors: Arc<VectorStore>) -> Self {
+        self.vectors = vectors;
+        self
     }
 
     /// Natural-language ask. With `base_ids`, ranks that set directly (refine /
@@ -84,7 +93,7 @@ impl AskEngine {
                 let embedder = self.embedder.as_ref().ok_or(AskError::Unavailable)?;
                 let mut qvecs = embedder.embed(&[query.to_string()]).await?;
                 let qvec = qvecs.pop().ok_or(AskError::Unavailable)?;
-                let vectors = embeddings::load_all(&self.pool, EMBED_MODEL).await?;
+                let vectors = self.vectors.get(&self.pool).await?;
                 if vectors.is_empty() {
                     return Err(AskError::Unavailable);
                 }
@@ -112,8 +121,9 @@ impl AskEngine {
             Some(ids) if !ids.is_empty() => ids,
             _ => self.all_ids().await?,
         };
-        let vectors = embeddings::load_all(&self.pool, EMBED_MODEL).await?;
-        let vmap: HashMap<i64, Vec<f32>> = vectors.into_iter().collect();
+        let vectors = self.vectors.get(&self.pool).await?;
+        let vmap: HashMap<i64, &[f32]> =
+            vectors.iter().map(|(id, v)| (*id, v.as_slice())).collect();
 
         let ids = if let Some(anchor) = vmap.get(&anchor_id) {
             let mut scored: Vec<(i64, f32)> = pool_ids
@@ -210,8 +220,9 @@ impl AskEngine {
 
     async fn lighter(&self, ids: &[i64]) -> anyhow::Result<Vec<i64>> {
         if let Some(axis) = &self.light_axis {
-            let vectors = embeddings::load_all(&self.pool, EMBED_MODEL).await?;
-            let vmap: HashMap<i64, Vec<f32>> = vectors.into_iter().collect();
+            let vectors = self.vectors.get(&self.pool).await?;
+            let vmap: HashMap<i64, &[f32]> =
+                vectors.iter().map(|(id, v)| (*id, v.as_slice())).collect();
             if ids.iter().any(|id| vmap.contains_key(id)) {
                 let mut scored: Vec<(i64, f32)> = ids
                     .iter()
@@ -239,8 +250,9 @@ impl AskEngine {
     }
 
     async fn surprise(&self, ids: &[i64]) -> anyhow::Result<Vec<i64>> {
-        let vectors = embeddings::load_all(&self.pool, EMBED_MODEL).await?;
-        let vmap: HashMap<i64, Vec<f32>> = vectors.into_iter().collect();
+        let vectors = self.vectors.get(&self.pool).await?;
+        let vmap: HashMap<i64, &[f32]> =
+            vectors.iter().map(|(id, v)| (*id, v.as_slice())).collect();
         let ratings = sqlx::query_as::<_, (i64, Option<f64>)>("SELECT id, score FROM titles")
             .fetch_all(&self.pool)
             .await?;
@@ -250,7 +262,10 @@ impl AskEngine {
             .collect();
 
         // With vectors: farthest from the centroid of the set, weighted by rating.
-        let present: Vec<Vec<f32>> = ids.iter().filter_map(|id| vmap.get(id).cloned()).collect();
+        let present: Vec<Vec<f32>> = ids
+            .iter()
+            .filter_map(|id| vmap.get(id).map(|v| v.to_vec()))
+            .collect();
         if !present.is_empty() {
             let center = similarity::centroid(&present);
             let pick = ids
@@ -326,8 +341,9 @@ impl AskEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{init_pool, seed::seed_if_empty};
+    use crate::db::{embeddings, init_pool, seed::seed_if_empty};
     use crate::services::anthropic::AskAnswer;
+    use crate::services::embeddings::EMBED_MODEL;
     use async_trait::async_trait;
 
     async fn seeded() -> (SqlitePool, tempfile::TempDir) {

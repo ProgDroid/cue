@@ -184,6 +184,7 @@ mod tests {
                 "for_you result key",
                 crate::services::for_you::RESULT_KEY_SQL,
             ),
+            ("vector store key", crate::services::vector_store::KEY_SQL),
             (
                 "status embedded count",
                 crate::db::sync_runs::EMBEDDED_COUNT_SQL,

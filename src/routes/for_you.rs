@@ -55,7 +55,7 @@ mod tests {
 
     #[allow(clippy::future_not_send)] // actix test service is !Send
     async fn get_for_you(pool: SqlitePool) -> serde_json::Value {
-        let svc = Arc::new(ForYouService::new());
+        let svc = Arc::new(ForYouService::default());
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))

@@ -7,6 +7,7 @@ use cue::services::anthropic::ClaudeAskModel;
 use cue::services::ask_engine::AskEngine;
 use cue::services::embeddings::{backfill, build_light_axis, OpenAiEmbedder};
 use cue::services::for_you::ForYouService;
+use cue::services::vector_store::VectorStore;
 use cue::static_files::{serve_spa, StaticDir};
 
 #[actix_web::main]
@@ -68,14 +69,17 @@ async fn main() -> std::io::Result<()> {
     // Clone before move into AskEngine so the runner can also hold a reference.
     let embedder_for_engine = embedder.clone();
     let embedder_for_import = embedder.clone();
-    let engine = Arc::new(AskEngine::new(
-        pool.clone(),
-        embedder_for_engine,
-        model,
-        light_axis,
-    ));
+    let vectors = Arc::new(VectorStore::default());
+    let engine = Arc::new(
+        AskEngine::new(pool.clone(), embedder_for_engine, model, light_axis)
+            .with_vectors(Arc::clone(&vectors)),
+    );
 
-    let for_you = Arc::new(ForYouService::new());
+    let for_you = Arc::new(ForYouService::new(vectors));
+    {
+        let (for_you, pool) = (Arc::clone(&for_you), pool.clone());
+        tokio::spawn(async move { for_you.warm(&pool).await });
+    }
 
     // Assemble catalogue sources from configured credentials.
     let mut sources: Vec<Arc<dyn cue::sync::CatalogueSource>> = Vec::new();
@@ -98,6 +102,7 @@ async fn main() -> std::io::Result<()> {
         embedder,
         Some(cfg.data_dir()),
         cfg.anilist_username.clone(),
+        Some(Arc::clone(&for_you)),
     );
 
     // Sync once on startup until a real sync has ever succeeded (fresh DB or
