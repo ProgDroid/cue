@@ -17,7 +17,8 @@ metadata:
 **Checking the live server**
 - Portainer MCP, GET only: container inspect (image label `org.opencontainers.image.revision` = deployed commit) and logs. Inspect sometimes fails with "outputSchema defined": retry it, or read the version from the log lines.
 - **Checking badges and statuses without the database:** `/api/catalogue` gives every title's status, badge and rating, and AniList's public `airingSchedules` (about 11 pages a month) says what really aired; match the two locally. A Watched show that aired without a badge is a lead, not a bug: ask whether he rated or updated it recently, because the API does not show the dates.
-- For slowness read the log first: sqlx logs slow statements with SQL and time.
+- **Is the episode check keeping up?** `requestsThisMonth` on `/api/sync/status` growing by about 12 a night means it spent its whole allowance and is behind; about 2 to 4 means it caught up. The log prints no arrivals line when the count is 0.
+- For slowness read the log first: sqlx logs slow statements with SQL and time. **A slow query warms the disk cache for the ones after it**, so their times in the same request are not their cold cost; fixing the first moves the wait to the next (cue-eel.9, fixed twice).
 
 **Testing an upgrade locally**
 - Migrations are pinned to LF; a CRLF copy changes sqlx's checksums and the app refuses a database made by the published image. Build images from `git -c core.autocrlf=false archive`.

@@ -7,14 +7,15 @@ metadata:
   modified: 2026-12-17T21:07:26.136Z
 ---
 
-## Latest (2026-12-19): watch status live on the server, statuses confirmed, no New episodes badge seen yet
+## Latest (2026-12-20: For you fixed a second time, episode check found behind). 2026-12-19: watch status live on the server, statuses confirmed, no New episodes badge seen yet
 
 Bead `cue-687` (closed); design and the user's rulings in `docs/superpowers/specs/2026-12-18-cue-watch-status-design.md`. Live checks after the deploy: `cue-bm9.11`.
 
 - **His definition:** Watched = done with it (finished or dropped). He wants little to manage: no Dropped status in cue, rating 4 or lower keeps a show away, AniList's Dropped is honoured.
 - **A show with nothing left to watch must not be recommended**, even one he loves (DanDaDan between seasons). Judge new ideas for For you against that.
 - **Confirmed live (2026-12-19):** statuses look right on the real library, and For you is exactly To watch minus rated 4 or lower.
-- **Still unverified:** no badge has ever appeared on real data. The one candidate, The Apothecary Diaries, rightly had none: he had finished season 3 and rated it that day. Also open: whether the episode check keeps up (first run 196 arrivals), and how late episodes are reported.
+- **Still unverified:** no badge has ever appeared on real data. The one candidate, The Apothecary Diaries, rightly had none: he had finished season 3 and rated it that day. How late episodes are reported is open too.
+- **The episode check is behind (2026-12-20, `cue-eel.17`, the suggested next task):** it used all 10 requests a night (59 to 83 in two syncs, 2 of each 12 being the catalogue delta) and stored 196, 30, then 0 arrivals. So no badge can appear for a current Disney+ or Crunchyroll episode yet, and at that rate the 160 cap stops it around 26 December until January. A missing badge says nothing about the badge rule until this is fixed. Why the pages are empty is a guess (shows the parser skips); nobody has looked at one.
 
 ## Earlier on 2026-12-18: For you reworked, all live on the server
 
@@ -26,11 +27,11 @@ How to ship, check the server, test upgrades and measure ranking: [[cue-ship-che
 - **Scores:** a source's 0 means unscored and is dropped in `merge`. AniList public scores are stored 0-10 and refresh weekly.
 - Also shipped: 32 RUSTSEC advisories cleared (actix-files 0.7, sqlx 0.9), Rust pinned in three places, compressed responses, Plex art resized by Plex's transcoder.
 - **Leaving soon is dropped:** MOTN has no expiry data for UK Disney+/Crunchyroll (Netflix as a control returned plenty).
-- **Open:** `cue-eel.9` closes when the first For you call after a 04:00 sync is fast; ask the user not to open it first. Next ideas are in `docs/parking-lot.md` (login; per-part AniList scores).
+- **Open:** `cue-eel.9`: the 2026-12-17 index fix was only half; on 2026-12-20 the first For you call after the sync still took 37 s (vector read, cold disk). Second fix: shared in-memory `VectorStore`, warmed after each sync. Close when the live log shows `for-you ready in` and the first call is fast; ask the user not to open it first. Next ideas are in `docs/parking-lot.md` (login; per-part AniList scores).
 
 ## 2026-12-17 — live-verify pass on the home deployment, For you slowness fixed
 
-- **Gates:** (c) request budget CLEARED (36/500 by Dec 17, ~66/month, delta only); (b) the 19.6 s first For you call was the CACHE-KEY query, not ranking (rank + vector build < 0.7 s), so no neighbour-list fallback; (a) cosine spread and (d) `expiring` curl still open, both need the user (DB copy / MOTN key on the server). **Both answered 2026-12-18.** Detail in `deferred-followups.md` → "Sort orders".
+- **Gates:** (c) request budget CLEARED (36/500 by Dec 17, ~66/month, delta only); (b) the 19.6 s first For you call was the CACHE-KEY query, not ranking (rank + vector build < 0.7 s, but only because that query had just warmed the disk cache: see `cue-eel.9` above); (a) cosine spread and (d) `expiring` curl still open, both need the user (DB copy / MOTN key on the server). **Both answered 2026-12-18.** Detail in `deferred-followups.md` → "Sort orders".
 - **Root cause, reusable:** in `title_embeddings`, `model`/`dims` sit after the 6 KB blob; any count/filter through the row walks overflow pages, 7-71 s on the server's cold cache. Fixed in `5d32c03` (migration 0011 covering index + `NOT IN` rewrite + query-plan test); rule now in CLAUDE.md. Bead `cue-eel.9` closes when a deployed build shows the first For you call fast.
 - **How to check the live server:** Portainer MCP gives container inspect, image labels (`org.opencontainers.image.revision` = deployed commit) and logs, GET only (a hook blocks POST, so no exec). Give curl `-m 30`: the first name lookup can be slow. **For any slowness, read the container log first:** sqlx logs a slow-statement warning with the SQL and elapsed time; it found this root cause in one call.
 - **Session-start trap:** the local checkout had been 40 commits behind origin since October (cloud sessions did the sort-orders work), and a backlog sweep filed beads from it. `git fetch` and read ahead/behind before auditing state.
