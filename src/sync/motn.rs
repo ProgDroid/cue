@@ -106,6 +106,11 @@ struct ChangeEntry {
     /// When it happened, unix seconds; always there for a past change.
     #[serde(default)]
     timestamp: Option<i64>,
+    /// Season and episode number, from 1; only on an episode change.
+    #[serde(default)]
+    season: Option<i64>,
+    #[serde(default)]
+    episode: Option<i64>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -134,6 +139,22 @@ struct Show {
     streaming_options: HashMap<String, Vec<StreamOption>>,
     #[serde(default)]
     image_set: Option<ImageSet>,
+    /// Only with episode changes.
+    #[serde(default)]
+    seasons: Vec<Season>,
+}
+
+#[derive(Deserialize, Clone)]
+struct Season {
+    #[serde(default)]
+    episodes: Vec<Episode>,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Episode {
+    #[serde(default)]
+    air_year: Option<i64>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -390,7 +411,8 @@ const CHANGES_OVERLAP_SECS: i64 = 6 * 3600;
 struct EpisodePage {
     /// `(imdb_id, unix time)`.
     arrivals: Vec<(String, i64)>,
-    /// The time of the last change on the page, counted or not.
+    /// Changes on the page, counted or not, and the time of the last one.
+    read: usize,
     last: Option<i64>,
     next: Option<String>,
 }
@@ -399,19 +421,30 @@ struct EpisodePage {
 #[derive(Debug, Default)]
 struct EpisodeProgress {
     found: usize,
-    /// The time of the last change read.
+    /// Changes read, counted or not, and the time of the last one.
+    read: usize,
     last: Option<i64>,
     /// There was nothing more to read.
     done: bool,
 }
 
+/// The year the changed episode aired. Seasons and episodes are listed in order, without
+/// numbers; the service's numbering sometimes has seasons the list does not.
+fn episode_air_year(show: &Show, change: &ChangeEntry) -> Option<i64> {
+    let index = |n: Option<i64>| usize::try_from(n?.checked_sub(1)?).ok();
+    let season = show.seasons.get(index(change.season)?)?;
+    season.episodes.get(index(change.episode)?)?.air_year
+}
+
 /// Parse one `/changes?item_type=episode&change_type=new` page.
 ///
-/// A show that last aired before the previous year is skipped: its episodes are new to
-/// the service, not new. So is one without an `IMDb` id, which user data cannot key.
+/// An episode that aired before the previous year is skipped: it is new to the service
+/// (or listed again), not new. The show's last year stands in when the episode's is not
+/// known. A show without an `IMDb` id is skipped too: user data cannot key it.
 fn parse_episode_page(json: &str) -> anyhow::Result<EpisodePage> {
     let page: ChangesPage = serde_json::from_str(json)?;
     let mut out = EpisodePage {
+        read: page.changes.len(),
         next: page.next_cursor.filter(|_| page.has_more),
         ..EpisodePage::default()
     };
@@ -426,17 +459,18 @@ fn parse_episode_page(json: &str) -> anyhow::Result<EpisodePage> {
         };
         // Near enough: the rule below has a year to spare.
         let year = 1970 + at / 31_556_952;
-        let ended = show.last_air_year.is_some_and(|last| last < year - 1);
-        if !ended {
+        let aired = episode_air_year(show, ch).or(show.last_air_year);
+        if aired.is_none_or(|aired| aired >= year - 1) {
             out.arrivals.push((imdb_id, at));
         }
     }
     Ok(out)
 }
 
-/// The first episode check, and one after a long gap, reads this far back (the service
-/// allows 31 days).
-const EPISODES_MAX_AGE_SECS: i64 = 30 * 86_400;
+/// The first episode check, and one that fell behind, reads this far back. The service
+/// allows 31 days, but from 30 days back three nights of requests had not reached the
+/// present, and nothing current is seen until then.
+const EPISODES_MAX_AGE_SECS: i64 = 7 * 86_400;
 /// Most requests one episode check may spend; the next run carries on from there.
 const EPISODES_MAX_REQUESTS: usize = 10;
 /// No episode checks once the month has used this many requests: a full seed takes about
@@ -779,6 +813,7 @@ impl MotnClient {
             let page = parse_episode_page(&self.get_text("/changes", &query).await?)?;
             watch_state::record_streaming(&self.pool, &page.arrivals).await?;
             progress.found += page.arrivals.len();
+            progress.read += page.read;
             progress.last = progress.last.max(page.last);
             cursor = page.next;
             if cursor.is_none() {
@@ -856,6 +891,17 @@ impl CatalogueSource for MotnClient {
             progress.last.map_or(from, |last| last.max(from + 1))
         };
         motn_meta::set_i64(&self.pool, motn_meta::EPISODES_SINCE, since).await?;
+        tracing::info!(
+            "MOTN episode check: started {} h back, {} changes read, {} counted, {}",
+            (now - from) / 3600,
+            progress.read,
+            progress.found,
+            if progress.done {
+                "caught up".to_string()
+            } else {
+                format!("stopped {} h back", (now - since) / 3600)
+            }
+        );
         result.map(|()| progress.found)
     }
 
@@ -961,6 +1007,18 @@ mod tests {
             "skipped changes were read too"
         );
         assert_eq!(page.next.as_deref(), Some("c"));
+    }
+
+    /// A trimmed real response. Dr. STONE still airs, but the service listed its 2023
+    /// season again. Tokyo Revengers is numbered as season 3 of a one-season show, so the
+    /// episode cannot be looked up and the show's own last year decides.
+    #[test]
+    fn an_old_season_listed_again_is_not_a_new_episode() {
+        let json = include_str!("../../tests/fixtures/motn_episode_changes.json");
+        let page = parse_episode_page(json).unwrap();
+        let keys: Vec<&str> = page.arrivals.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["tt13196080", "tt11317074"]);
+        assert_eq!(page.read, 3);
     }
 
     #[test]
@@ -1543,7 +1601,8 @@ mod fetch_tests {
             let (base, _) = fake_motn(|p| {
                 if let Some(from) = p.split("&from=").nth(1) {
                     let from: i64 = from.split('&').next().unwrap().parse().unwrap();
-                    assert!(now_unix() - from <= 31 * 86_400, "too far back: {from}");
+                    let back = now_unix() - from;
+                    assert!((back - 7 * 86_400).abs() < 60, "{back} s back");
                 }
                 standard(p)
             })

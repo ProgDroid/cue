@@ -1,0 +1,1175 @@
+{
+ "changes": [
+  {
+   "changeType": "new",
+   "itemType": "episode",
+   "showId": "2482",
+   "showType": "series",
+   "season": 3,
+   "episode": 9,
+   "service": {
+    "id": "disney",
+    "name": "Disney+",
+    "homePage": "https://www.disneyplus.com/",
+    "themeColorCode": "#01137c",
+    "imageSet": {
+     "lightThemeImage": "https://media.movieofthenight.com/services/disney/logo-light-theme.svg",
+     "darkThemeImage": "https://media.movieofthenight.com/services/disney/logo-dark-theme.svg",
+     "whiteImage": "https://media.movieofthenight.com/services/disney/logo-white.svg"
+    }
+   },
+   "streamingOptionType": "subscription",
+   "timestamp": 1795965354
+  },
+  {
+   "changeType": "new",
+   "itemType": "episode",
+   "showId": "2158",
+   "showType": "series",
+   "season": 3,
+   "episode": 10,
+   "service": {
+    "id": "crunchyroll",
+    "name": "Crunchyroll",
+    "homePage": "https://www.crunchyroll.com/",
+    "themeColorCode": "#ff5e00",
+    "imageSet": {
+     "lightThemeImage": "https://media.movieofthenight.com/services/crunchyroll/logo-light-theme.svg",
+     "darkThemeImage": "https://media.movieofthenight.com/services/crunchyroll/logo-dark-theme.svg",
+     "whiteImage": "https://media.movieofthenight.com/services/crunchyroll/logo-white.svg"
+    }
+   },
+   "streamingOptionType": "subscription",
+   "timestamp": 1797549870,
+   "link": "https://www.crunchyroll.com/watch/GD9UV8ZJV/science-wars"
+  },
+  {
+   "changeType": "new",
+   "itemType": "episode",
+   "showId": "28796",
+   "showType": "series",
+   "season": 7,
+   "episode": 9,
+   "service": {
+    "id": "crunchyroll",
+    "name": "Crunchyroll",
+    "homePage": "https://www.crunchyroll.com/",
+    "themeColorCode": "#ff5e00",
+    "imageSet": {
+     "lightThemeImage": "https://media.movieofthenight.com/services/crunchyroll/logo-light-theme.svg",
+     "darkThemeImage": "https://media.movieofthenight.com/services/crunchyroll/logo-dark-theme.svg",
+     "whiteImage": "https://media.movieofthenight.com/services/crunchyroll/logo-white.svg"
+    }
+   },
+   "streamingOptionType": "subscription",
+   "timestamp": 1797596260,
+   "link": "https://www.crunchyroll.com/watch/GE00376451ZHCN/fall-of-the-outer-city"
+  }
+ ],
+ "shows": {
+  "2482": {
+   "itemType": "show",
+   "showType": "series",
+   "id": "2482",
+   "imdbId": "tt13196080",
+   "tmdbId": "tv/105009",
+   "title": "Tokyo Revengers",
+   "firstAirYear": 2021,
+   "lastAirYear": 2026,
+   "seasonCount": 1,
+   "episodeCount": 63,
+   "seasons": [
+    {
+     "itemType": "season",
+     "title": "Season 1",
+     "firstAirYear": 2021,
+     "lastAirYear": 2026,
+     "episodes": [
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      }
+     ]
+    }
+   ]
+  },
+  "2158": {
+   "itemType": "show",
+   "showType": "series",
+   "id": "2158",
+   "imdbId": "tt9679542",
+   "tmdbId": "tv/86031",
+   "title": "Dr. STONE",
+   "firstAirYear": 2019,
+   "lastAirYear": 2026,
+   "seasonCount": 4,
+   "episodeCount": 94,
+   "seasons": [
+    {
+     "itemType": "season",
+     "title": "Season 1",
+     "firstAirYear": 2019,
+     "lastAirYear": 2019,
+     "episodes": [
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      }
+     ]
+    },
+    {
+     "itemType": "season",
+     "title": "Stone Wars",
+     "firstAirYear": 2021,
+     "lastAirYear": 2021,
+     "episodes": [
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      }
+     ]
+    },
+    {
+     "itemType": "season",
+     "title": "New World",
+     "firstAirYear": 2023,
+     "lastAirYear": 2023,
+     "episodes": [
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      }
+     ]
+    },
+    {
+     "itemType": "season",
+     "title": "Science Future",
+     "firstAirYear": 2025,
+     "lastAirYear": 2026,
+     "episodes": [
+      {
+       "itemType": "episode",
+       "airYear": 2025
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2025
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2025
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2025
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2025
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2025
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2025
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2025
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2025
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2025
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2025
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2025
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2025
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2025
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2025
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2025
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2025
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2025
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2025
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2025
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2025
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2025
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2025
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2025
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      }
+     ]
+    }
+   ]
+  },
+  "28796": {
+   "itemType": "show",
+   "showType": "series",
+   "id": "28796",
+   "imdbId": "tt11317074",
+   "tmdbId": "tv/70311",
+   "title": "Full-Time Magister",
+   "firstAirYear": 2016,
+   "lastAirYear": 2026,
+   "seasonCount": 7,
+   "episodeCount": 84,
+   "seasons": [
+    {
+     "itemType": "season",
+     "title": "Season 1",
+     "firstAirYear": 2016,
+     "lastAirYear": 2016,
+     "episodes": [
+      {
+       "itemType": "episode",
+       "airYear": 2016
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2016
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2016
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2016
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2016
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2016
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2016
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2016
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2016
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2016
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2016
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2016
+      }
+     ]
+    },
+    {
+     "itemType": "season",
+     "title": "Season 2",
+     "firstAirYear": 2017,
+     "lastAirYear": 2017,
+     "episodes": [
+      {
+       "itemType": "episode",
+       "airYear": 2017
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2017
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2017
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2017
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2017
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2017
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2017
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2017
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2017
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2017
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2017
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2017
+      }
+     ]
+    },
+    {
+     "itemType": "season",
+     "title": "Season 3",
+     "firstAirYear": 2018,
+     "lastAirYear": 2019,
+     "episodes": [
+      {
+       "itemType": "episode",
+       "airYear": 2018
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2018
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2018
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2018
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2018
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2018
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2018
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2018
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2018
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2019
+      }
+     ]
+    },
+    {
+     "itemType": "season",
+     "title": "Season 4",
+     "firstAirYear": 2020,
+     "lastAirYear": 2020,
+     "episodes": [
+      {
+       "itemType": "episode",
+       "airYear": 2020
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2020
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2020
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2020
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2020
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2020
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2020
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2020
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2020
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2020
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2020
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2020
+      }
+     ]
+    },
+    {
+     "itemType": "season",
+     "title": "Season 5",
+     "firstAirYear": 2021,
+     "lastAirYear": 2021,
+     "episodes": [
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2021
+      }
+     ]
+    },
+    {
+     "itemType": "season",
+     "title": "Season 6",
+     "firstAirYear": 2023,
+     "lastAirYear": 2023,
+     "episodes": [
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2023
+      }
+     ]
+    },
+    {
+     "itemType": "season",
+     "title": "Season 7",
+     "firstAirYear": 2026,
+     "lastAirYear": 2026,
+     "episodes": [
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      },
+      {
+       "itemType": "episode",
+       "airYear": 2026
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "hasMore": true,
+ "nextCursor": "1797549870:1937522132"
+}

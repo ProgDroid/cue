@@ -48,8 +48,9 @@ and never when Dropped on AniList. Pressing Watched again records a new choice, 
 
 **Arrivals** come from two places:
 - *Disney+ and Crunchyroll:* one more nightly question to the streaming service, "episodes
-  added since". An arrival is ignored when the show last aired before the previous year:
-  that is an old show joining the service, not a new episode. The service may notice an
+  added since". An arrival is ignored when the episode aired before the previous year
+  (the show's last year stands in when the episode's is unknown): that is an old season
+  joining the service or listed again, not a new episode. The service may notice an
   episode late, so one that turns up within two days of that latest mark does not count.
 - *Plex:* since the last sync the show has more episodes and more of them unplayed. Once
   everything is played the arrival is forgotten. A fully played show that gains
@@ -105,4 +106,9 @@ exactly from nothing: "stays Watched" depends on the previous sync.
   the ticks made in cue are carried over: the old Plex rows mean "at least one episode played",
   so Plex rebuilds them at the first sync, which should be run right after the deploy.
 - The filter starts on Everything and applies to Ask answers like the other filters.
-- The first episode check reaches back 30 days.
+- The first episode check, and one that fell behind, reaches back 7 days. (30 until
+  2026-12-20: three nights of 10 requests had not reached the present. Measured that day: the
+  latest 75 changes covered 2.5 days, 49 of them two old shows listed again in bulk, Mob
+  Psycho 100 and Dr. STONE season 3. `/changes` cannot be limited to given shows; looking up
+  each finished show with `/shows/{id}?series_granularity=episode` was the alternative, at one
+  request per show.)
