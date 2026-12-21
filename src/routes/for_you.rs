@@ -27,7 +27,7 @@ mod tests {
     use actix_web::{test, web, App};
     use sqlx::SqlitePool;
 
-    use crate::db::{embeddings, init_pool, user_data, watch_state};
+    use crate::db::{embeddings, init_pool, user_data, users::UserId, watch_state};
     use crate::models::WatchStatus;
     use crate::services::embeddings::EMBED_MODEL;
     use crate::services::for_you::ForYouService;
@@ -81,12 +81,14 @@ mod tests {
             ("tt3", [0.9, -0.1, 0.0]),
         ] {
             insert_title(&pool, imdb, Some(&v)).await;
-            user_data::set_rating(&pool, imdb, 9).await.unwrap();
+            user_data::set_rating(&pool, UserId::OWNER, imdb, 9)
+                .await
+                .unwrap();
         }
         let closer = insert_title(&pool, "tt4", Some(&[0.8, 0.05, 0.0])).await;
         let farther = insert_title(&pool, "tt5", Some(&[0.0, 1.0, 0.0])).await;
         let watched = insert_title(&pool, "tt6", Some(&[0.85, 0.0, 0.0])).await;
-        watch_state::set_manual(&pool, "tt6", WatchStatus::Watched)
+        watch_state::set_manual(&pool, UserId::OWNER, "tt6", WatchStatus::Watched)
             .await
             .unwrap();
 
@@ -100,13 +102,15 @@ mod tests {
     async fn ratings_outside_catalogue_are_ignored() {
         let (pool, _dir) = fresh_pool().await;
         for i in 0..5 {
-            user_data::set_rating(&pool, &format!("tt9{i}"), 9)
+            user_data::set_rating(&pool, UserId::OWNER, &format!("tt9{i}"), 9)
                 .await
                 .unwrap();
         }
         for (imdb, v) in [("tt1", [1.0, 0.0]), ("tt2", [0.0, 1.0])] {
             insert_title(&pool, imdb, Some(&v)).await;
-            user_data::set_rating(&pool, imdb, 8).await.unwrap();
+            user_data::set_rating(&pool, UserId::OWNER, imdb, 8)
+                .await
+                .unwrap();
         }
         let body = get_for_you(pool).await;
         assert_eq!(body["basis"], 2);
@@ -118,7 +122,9 @@ mod tests {
         let (pool, _dir) = fresh_pool().await;
         for imdb in ["tt1", "tt2", "tt3"] {
             insert_title(&pool, imdb, None).await;
-            user_data::set_rating(&pool, imdb, 9).await.unwrap();
+            user_data::set_rating(&pool, UserId::OWNER, imdb, 9)
+                .await
+                .unwrap();
         }
         let body = get_for_you(pool).await;
         assert_eq!(body, serde_json::json!({ "ids": [], "basis": 0 }));

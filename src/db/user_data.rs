@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use sqlx::SqlitePool;
 
 use crate::db::rated_titles;
+use crate::db::users::UserId;
 use crate::import::imdb_ratings::RatingImport;
 use crate::sync::anilist_ratings::SyncedRating;
 
@@ -29,16 +30,22 @@ pub async fn resolve_key(pool: &SqlitePool, title_id: i64) -> anyhow::Result<Key
     })
 }
 
-/// Upsert the user's 1-10 rating for a title key.
+/// Upsert `user`'s 1-10 rating for a title key.
 ///
 /// # Errors
 /// Returns an error if the database query fails.
-pub async fn set_rating(pool: &SqlitePool, key: &str, rating: i64) -> anyhow::Result<()> {
+pub async fn set_rating(
+    pool: &SqlitePool,
+    user: UserId,
+    key: &str,
+    rating: i64,
+) -> anyhow::Result<()> {
     sqlx::query(
-        "INSERT INTO user_ratings (imdb_id, rating) VALUES (?, ?)
-         ON CONFLICT(imdb_id) DO UPDATE SET rating = excluded.rating, rated_at = datetime('now'),
+        "INSERT INTO user_ratings (user_id, imdb_id, rating) VALUES (?, ?, ?)
+         ON CONFLICT(user_id, imdb_id) DO UPDATE SET rating = excluded.rating, rated_at = datetime('now'),
              source = 'user'",
     )
+    .bind(user)
     .bind(key)
     .bind(rating)
     .execute(pool)
@@ -46,12 +53,13 @@ pub async fn set_rating(pool: &SqlitePool, key: &str, rating: i64) -> anyhow::Re
     Ok(())
 }
 
-/// Remove the user's rating for a title key (no-op if absent).
+/// Remove `user`'s rating for a title key (no-op if absent).
 ///
 /// # Errors
 /// Returns an error if the database query fails.
-pub async fn clear_rating(pool: &SqlitePool, key: &str) -> anyhow::Result<()> {
-    sqlx::query("DELETE FROM user_ratings WHERE imdb_id = ?")
+pub async fn clear_rating(pool: &SqlitePool, user: UserId, key: &str) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM user_ratings WHERE user_id = ? AND imdb_id = ?")
+        .bind(user)
         .bind(key)
         .execute(pool)
         .await?;
@@ -74,18 +82,20 @@ pub struct ImportOutcome {
 /// Returns an error if any query or the transaction fails.
 pub async fn import_ratings(
     pool: &SqlitePool,
+    user: UserId,
     rows: &[RatingImport],
 ) -> anyhow::Result<ImportOutcome> {
     let mut tx = pool.begin().await?;
     for row in rows {
         sqlx::query(
-            "INSERT INTO user_ratings (imdb_id, rating, rated_at)
-             VALUES (?, ?, COALESCE(?, datetime('now')))
-             ON CONFLICT(imdb_id) DO UPDATE SET
+            "INSERT INTO user_ratings (user_id, imdb_id, rating, rated_at)
+             VALUES (?, ?, ?, COALESCE(?, datetime('now')))
+             ON CONFLICT(user_id, imdb_id) DO UPDATE SET
                  rating = excluded.rating,
                  rated_at = excluded.rated_at,
                  source = 'user'",
         )
+        .bind(user)
         .bind(&row.imdb_id)
         .bind(row.rating)
         .bind(row.rated_at.as_deref())
@@ -117,7 +127,7 @@ pub async fn import_ratings(
     })
 }
 
-/// Replace the ratings that came from the user's `AniList` list with `rows`, in one
+/// Replace the ratings that came from `user`'s `AniList` list with `rows`, in one
 /// transaction. A rating made in cue or imported from `IMDb` always wins. Returns how
 /// many ratings now come from `AniList`.
 ///
@@ -125,19 +135,22 @@ pub async fn import_ratings(
 /// Returns an error if any query or the transaction fails.
 pub async fn replace_anilist_ratings(
     pool: &SqlitePool,
+    user: UserId,
     rows: &[SyncedRating],
 ) -> anyhow::Result<usize> {
     let mut tx = pool.begin().await?;
-    sqlx::query("DELETE FROM user_ratings WHERE source = 'anilist'")
+    sqlx::query("DELETE FROM user_ratings WHERE user_id = ? AND source = 'anilist'")
+        .bind(user)
         .execute(&mut *tx)
         .await?;
     let mut stored = 0;
     for r in rows {
         let done = sqlx::query(
-            "INSERT INTO user_ratings (imdb_id, rating, rated_at, source)
-             VALUES (?, ?, datetime(?, 'unixepoch'), 'anilist')
-             ON CONFLICT(imdb_id) DO NOTHING",
+            "INSERT INTO user_ratings (user_id, imdb_id, rating, rated_at, source)
+             VALUES (?, ?, ?, datetime(?, 'unixepoch'), 'anilist')
+             ON CONFLICT(user_id, imdb_id) DO NOTHING",
         )
+        .bind(user)
         .bind(&r.key)
         .bind(r.rating)
         .bind(r.updated_at)
@@ -195,8 +208,8 @@ mod tests {
     #[tokio::test]
     async fn set_rating_upserts() {
         let (pool, _dir) = fresh_pool().await;
-        set_rating(&pool, "tt100", 7).await.unwrap();
-        set_rating(&pool, "tt100", 9).await.unwrap();
+        set_rating(&pool, UserId::OWNER, "tt100", 7).await.unwrap();
+        set_rating(&pool, UserId::OWNER, "tt100", 9).await.unwrap();
 
         let rows: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM user_ratings WHERE imdb_id = 'tt100'")
@@ -214,9 +227,9 @@ mod tests {
     #[tokio::test]
     async fn clear_rating_removes_and_is_noop_when_absent() {
         let (pool, _dir) = fresh_pool().await;
-        set_rating(&pool, "tt100", 5).await.unwrap();
-        clear_rating(&pool, "tt100").await.unwrap();
-        clear_rating(&pool, "tt100").await.unwrap(); // no-op, no error
+        set_rating(&pool, UserId::OWNER, "tt100", 5).await.unwrap();
+        clear_rating(&pool, UserId::OWNER, "tt100").await.unwrap();
+        clear_rating(&pool, UserId::OWNER, "tt100").await.unwrap(); // no-op, no error
 
         let rows: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM user_ratings WHERE imdb_id = 'tt100'")
@@ -254,9 +267,10 @@ mod tests {
     #[tokio::test]
     async fn anilist_ratings_are_replaced_but_never_override_the_users_own() {
         let (pool, _dir) = fresh_pool().await;
-        set_rating(&pool, "tt1", 4).await.unwrap();
+        set_rating(&pool, UserId::OWNER, "tt1", 4).await.unwrap();
         let n = replace_anilist_ratings(
             &pool,
+            UserId::OWNER,
             &[synced("tt1", 9), synced("tt2", 8), synced("tt3", 7)],
         )
         .await
@@ -272,7 +286,7 @@ mod tests {
         );
 
         // tt3 left the list and tt2 was rescored.
-        replace_anilist_ratings(&pool, &[synced("tt1", 9), synced("tt2", 6)])
+        replace_anilist_ratings(&pool, UserId::OWNER, &[synced("tt1", 9), synced("tt2", 6)])
             .await
             .unwrap();
         assert_eq!(
@@ -285,18 +299,20 @@ mod tests {
     async fn rating_or_importing_takes_over_an_anilist_rating() {
         use crate::import::imdb_ratings::RatingImport;
         let (pool, _dir) = fresh_pool().await;
-        replace_anilist_ratings(&pool, &[synced("tt1", 9), synced("tt2", 9)])
+        replace_anilist_ratings(&pool, UserId::OWNER, &[synced("tt1", 9), synced("tt2", 9)])
             .await
             .unwrap();
-        set_rating(&pool, "tt1", 5).await.unwrap();
+        set_rating(&pool, UserId::OWNER, "tt1", 5).await.unwrap();
         let import = RatingImport {
             imdb_id: "tt2".into(),
             rating: 6,
             rated_at: None,
             title: None,
         };
-        import_ratings(&pool, &[import]).await.unwrap();
-        replace_anilist_ratings(&pool, &[synced("tt1", 9), synced("tt2", 9)])
+        import_ratings(&pool, UserId::OWNER, &[import])
+            .await
+            .unwrap();
+        replace_anilist_ratings(&pool, UserId::OWNER, &[synced("tt1", 9), synced("tt2", 9)])
             .await
             .unwrap();
         assert_eq!(
@@ -311,7 +327,9 @@ mod tests {
         let (pool, _dir) = fresh_pool().await;
         insert_title(&pool, Some("tt1")).await;
         let rows = [synced("tt1", 9), synced("anilist:4", 9)];
-        replace_anilist_ratings(&pool, &rows).await.unwrap();
+        replace_anilist_ratings(&pool, UserId::OWNER, &rows)
+            .await
+            .unwrap();
         let missing = missing_for_model(&pool, "m").await.unwrap();
         assert_eq!(missing.len(), 1);
         assert_eq!(missing[0].title, "anilist:4");
@@ -320,7 +338,9 @@ mod tests {
         set_vector(&pool, missing[0].id, &[1.0], "m").await.unwrap();
         let mut renamed = synced("anilist:4", 9);
         renamed.title.title = "Other".into();
-        replace_anilist_ratings(&pool, &[renamed]).await.unwrap();
+        replace_anilist_ratings(&pool, UserId::OWNER, &[renamed])
+            .await
+            .unwrap();
         assert!(missing_for_model(&pool, "m").await.unwrap().is_empty());
     }
 
@@ -335,7 +355,9 @@ mod tests {
             rated_at: None,
             title: None,
         };
-        let out = import_ratings(&pool, &[row(5), row(6)]).await.unwrap();
+        let out = import_ratings(&pool, UserId::OWNER, &[row(5), row(6)])
+            .await
+            .unwrap();
         assert_eq!((out.imported, out.matched), (2, 1));
     }
 
@@ -361,7 +383,7 @@ mod tests {
                 title: None,
             },
         ];
-        let out = import_ratings(&pool, &first).await.unwrap();
+        let out = import_ratings(&pool, UserId::OWNER, &first).await.unwrap();
         assert_eq!((out.imported, out.matched), (2, 1)); // only tt100 is a catalogue title
 
         // Re-import overwrites tt100 -> 9 and updates its date.
@@ -371,7 +393,7 @@ mod tests {
             rated_at: Some("2020-02-02".into()),
             title: None,
         }];
-        import_ratings(&pool, &second).await.unwrap();
+        import_ratings(&pool, UserId::OWNER, &second).await.unwrap();
 
         let (rating, rated_at): (i64, String) =
             sqlx::query_as("SELECT rating, rated_at FROM user_ratings WHERE imdb_id = 'tt100'")

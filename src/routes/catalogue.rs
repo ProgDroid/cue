@@ -2,10 +2,11 @@ use actix_web::{web, HttpResponse, Responder};
 use sqlx::SqlitePool;
 
 use crate::db::catalogue::{fetch_catalogue, fetch_title};
+use crate::db::users::UserId;
 use crate::routes::watch::WatchConfig;
 
 pub async fn get_catalogue(pool: web::Data<SqlitePool>) -> impl Responder {
-    match fetch_catalogue(pool.get_ref()).await {
+    match fetch_catalogue(pool.get_ref(), UserId::OWNER).await {
         Ok(titles) => HttpResponse::Ok().json(titles),
         Err(e) => {
             tracing::error!("catalogue fetch failed: {e:#}");
@@ -20,7 +21,7 @@ pub async fn get_title(
     watch_cfg: Option<web::Data<WatchConfig>>,
 ) -> impl Responder {
     let id = path.into_inner();
-    match fetch_title(pool.get_ref(), id).await {
+    match fetch_title(pool.get_ref(), UserId::OWNER, id).await {
         Ok(Some(mut dto)) => {
             // The Plex redirect needs PLEX_WEB_URL; without it the button would 404.
             if watch_cfg.and_then(|c| c.plex_web_url.clone()).is_none() {

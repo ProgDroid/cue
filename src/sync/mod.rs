@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use sqlx::SqlitePool;
 
 use crate::db::motn_meta::now_unix;
+use crate::db::users::UserId;
 use crate::db::{sync_runs, watch_state};
 use crate::models::{Service, TitleKind};
 use crate::services::embeddings::{backfill, Embedder};
@@ -258,10 +259,11 @@ pub async fn run_sync(
 ///
 /// Secondary enrichment: an error is logged, never fatal. A source that failed, or that
 /// does not know plays (MOTN), replaces nothing, so an outage cannot wipe Plex's rows.
+/// The server's own Plex token speaks for the first account.
 async fn sync_watch_data(pool: &SqlitePool, sources: &[Answered<'_>]) {
     for (src, plays) in sources {
         if let Some(records) = plays {
-            match watch_state::replace_plex(pool, records, now_unix()).await {
+            match watch_state::replace_plex(pool, UserId::OWNER, records, now_unix()).await {
                 Ok(n) => tracing::info!("sync: {n} titles played on {}", src.name()),
                 Err(e) => tracing::error!("storing plays from {} failed: {e:#}", src.name()),
             }
@@ -336,8 +338,9 @@ impl SyncRunner {
                 if let Err(e) = anilist::enrich(&me.pool, &dir).await {
                     tracing::error!("anilist enrich failed: {e:#}");
                 }
-                if let Some(user) = &me.anilist_user {
-                    match anilist_ratings::sync(&me.pool, &dir, user, embedder).await {
+                if let Some(list) = &me.anilist_user {
+                    let owner = UserId::OWNER;
+                    match anilist_ratings::sync(&me.pool, owner, &dir, list, embedder).await {
                         Ok(n) => tracing::info!("anilist: {n} ratings from the user's list"),
                         Err(e) => {
                             tracing::error!("anilist ratings sync failed, keeping the old: {e:#}");
@@ -560,7 +563,7 @@ mod orchestrator_tests {
     async fn successful_source_replaces_plays() {
         let (p, _dir) = pool().await;
         // A stale plex row should be replaced by the new scan.
-        sqlx::query("INSERT INTO watch_state VALUES ('ttSTALE','plex','in_progress',1)")
+        sqlx::query("INSERT INTO watch_state VALUES (1,'ttSTALE','plex','in_progress',1)")
             .execute(&p)
             .await
             .unwrap();
@@ -591,7 +594,7 @@ mod orchestrator_tests {
     #[tokio::test]
     async fn failed_source_does_not_wipe_plays() {
         let (p, _dir) = pool().await;
-        sqlx::query("INSERT INTO watch_state VALUES ('ttOLD','plex','watched',1)")
+        sqlx::query("INSERT INTO watch_state VALUES (1,'ttOLD','plex','watched',1)")
             .execute(&p)
             .await
             .unwrap();
@@ -618,7 +621,7 @@ mod orchestrator_tests {
     #[tokio::test]
     async fn source_without_plays_does_not_touch_them() {
         let (p, _dir) = pool().await;
-        sqlx::query("INSERT INTO watch_state VALUES ('ttOLD','plex','watched',1)")
+        sqlx::query("INSERT INTO watch_state VALUES (1,'ttOLD','plex','watched',1)")
             .execute(&p)
             .await
             .unwrap();

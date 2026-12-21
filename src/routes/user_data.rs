@@ -4,6 +4,7 @@ use serde::Deserialize;
 use sqlx::SqlitePool;
 
 use crate::db::user_data::{self, KeyLookup};
+use crate::db::users::UserId;
 use crate::db::watch_state::{self, WatchState};
 use crate::models::WatchStatus;
 
@@ -54,12 +55,13 @@ async fn resolve_or_respond(pool: &SqlitePool, id: i64) -> Result<String, Box<Ht
 /// change it, and only the server knows what Plex and `AniList` say.
 async fn respond_with_state(
     pool: &SqlitePool,
+    user: UserId,
     key: &str,
     written: anyhow::Result<()>,
     rating: Option<serde_json::Value>,
 ) -> HttpResponse {
     let state = match written {
-        Ok(()) => watch_state::load(pool, Some(key)).await,
+        Ok(()) => watch_state::load(pool, user, Some(key)).await,
         Err(e) => Err(e),
     };
     match state {
@@ -96,8 +98,9 @@ pub async fn set_rating(
         Ok(k) => k,
         Err(resp) => return *resp,
     };
-    let written = user_data::set_rating(pool.get_ref(), &key, i64::from(rating)).await;
-    respond_with_state(pool.get_ref(), &key, written, Some(rating.into())).await
+    let user = UserId::OWNER;
+    let written = user_data::set_rating(pool.get_ref(), user, &key, i64::from(rating)).await;
+    respond_with_state(pool.get_ref(), user, &key, written, Some(rating.into())).await
 }
 
 /// `DELETE /api/titles/{id}/rating` — clear the rating.
@@ -106,8 +109,16 @@ pub async fn clear_rating(pool: web::Data<SqlitePool>, path: web::Path<i64>) -> 
         Ok(k) => k,
         Err(resp) => return *resp,
     };
-    let written = user_data::clear_rating(pool.get_ref(), &key).await;
-    respond_with_state(pool.get_ref(), &key, written, Some(serde_json::Value::Null)).await
+    let user = UserId::OWNER;
+    let written = user_data::clear_rating(pool.get_ref(), user, &key).await;
+    respond_with_state(
+        pool.get_ref(),
+        user,
+        &key,
+        written,
+        Some(serde_json::Value::Null),
+    )
+    .await
 }
 
 /// `PUT /api/titles/{id}/status` — set Not seen, In progress or Watched by hand.
@@ -120,8 +131,9 @@ pub async fn set_status(
         Ok(k) => k,
         Err(resp) => return *resp,
     };
-    let written = watch_state::set_manual(pool.get_ref(), &key, body.status).await;
-    respond_with_state(pool.get_ref(), &key, written, None).await
+    let user = UserId::OWNER;
+    let written = watch_state::set_manual(pool.get_ref(), user, &key, body.status).await;
+    respond_with_state(pool.get_ref(), user, &key, written, None).await
 }
 
 #[cfg(test)]
@@ -244,7 +256,9 @@ mod tests {
     async fn delete_rating_ok() {
         let (pool, _dir) = fresh_pool().await;
         let id = insert_title(&pool, Some("tt100")).await;
-        user_data::set_rating(&pool, "tt100", 8).await.unwrap();
+        user_data::set_rating(&pool, UserId::OWNER, "tt100", 8)
+            .await
+            .unwrap();
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool.clone()))

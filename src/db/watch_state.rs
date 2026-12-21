@@ -1,4 +1,4 @@
-//! What the user has seen.
+//! What each person has seen.
 //!
 //! One row per title and source, resolved into a status and a "new episodes" flag when
 //! read. The catalogue, the detail view and For you all read it through [`load`], so
@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use sqlx::SqlitePool;
 
+use crate::db::users::UserId;
 use crate::models::WatchStatus;
 use crate::sync::WatchRecord;
 
@@ -116,20 +117,23 @@ impl Evidence {
     }
 }
 
-/// The state of every title anything is known about, or of `key` alone. A title that is
-/// missing is Not seen.
+/// The state for `user` of every title anything is known about, or of `key` alone. A
+/// title that is missing is Not seen.
 ///
 /// # Errors
 /// Returns an error if a query fails.
 pub async fn load(
     pool: &SqlitePool,
+    user: UserId,
     key: Option<&str>,
 ) -> anyhow::Result<HashMap<String, WatchState>> {
     let mut all: HashMap<String, Evidence> = HashMap::new();
 
     let marks: Vec<(String, String, String, i64)> = sqlx::query_as(
-        "SELECT imdb_id, source, status, at FROM watch_state WHERE ?1 IS NULL OR imdb_id = ?1",
+        "SELECT imdb_id, source, status, at FROM watch_state
+         WHERE user_id = ?1 AND (?2 IS NULL OR imdb_id = ?2)",
     )
+    .bind(user)
     .bind(key)
     .fetch_all(pool)
     .await?;
@@ -148,8 +152,9 @@ pub async fn load(
     // An import's `rated_at` is whatever the file said; an unreadable one counts as old.
     let ratings: Vec<(String, i64, i64)> = sqlx::query_as(
         "SELECT imdb_id, rating, COALESCE(CAST(strftime('%s', rated_at) AS INTEGER), 0)
-         FROM user_ratings WHERE ?1 IS NULL OR imdb_id = ?1",
+         FROM user_ratings WHERE user_id = ?1 AND (?2 IS NULL OR imdb_id = ?2)",
     )
+    .bind(user)
     .bind(key)
     .fetch_all(pool)
     .await?;
@@ -157,34 +162,53 @@ pub async fn load(
         all.entry(id).or_default().rating = Some((rating, at));
     }
 
-    let arrivals: Vec<(String, Option<i64>, Option<i64>)> = sqlx::query_as(
-        "SELECT imdb_id, streaming_at, plex_at FROM show_episodes
-         WHERE ?1 IS NULL OR imdb_id = ?1",
+    // Without a mark or a rating the title is Not seen, whatever has arrived, so neither
+    // kind of arrival adds a title.
+    let streaming: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT imdb_id, streaming_at FROM show_episodes WHERE ?1 IS NULL OR imdb_id = ?1",
     )
     .bind(key)
     .fetch_all(pool)
     .await?;
-    for (id, streaming_at, plex_at) in arrivals {
-        // Without a mark or a rating the title is Not seen, whatever has arrived.
+    for (id, at) in streaming {
         if let Some(e) = all.get_mut(&id) {
-            e.streaming_at = streaming_at;
-            e.plex_at = plex_at;
+            e.streaming_at = Some(at);
+        }
+    }
+    let plex: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT imdb_id, arrived_at FROM plex_shows
+         WHERE user_id = ?1 AND (?2 IS NULL OR imdb_id = ?2) AND arrived_at IS NOT NULL",
+    )
+    .bind(user)
+    .bind(key)
+    .fetch_all(pool)
+    .await?;
+    for (id, at) in plex {
+        if let Some(e) = all.get_mut(&id) {
+            e.plex_at = Some(at);
         }
     }
 
     Ok(all.into_iter().map(|(id, e)| (id, e.resolve())).collect())
 }
 
-/// Record the user's own choice, as of now.
+/// Record `user`'s own choice, as of now.
 ///
 /// # Errors
 /// Returns an error if the query fails.
-pub async fn set_manual(pool: &SqlitePool, key: &str, status: WatchStatus) -> anyhow::Result<()> {
+pub async fn set_manual(
+    pool: &SqlitePool,
+    user: UserId,
+    key: &str,
+    status: WatchStatus,
+) -> anyhow::Result<()> {
     sqlx::query(
-        "INSERT INTO watch_state (imdb_id, source, status, at)
-         VALUES (?, 'manual', ?, CAST(strftime('%s', 'now') AS INTEGER))
-         ON CONFLICT(imdb_id, source) DO UPDATE SET status = excluded.status, at = excluded.at",
+        "INSERT INTO watch_state (user_id, imdb_id, source, status, at)
+         VALUES (?, ?, 'manual', ?, CAST(strftime('%s', 'now') AS INTEGER))
+         ON CONFLICT(user_id, imdb_id, source)
+             DO UPDATE SET status = excluded.status, at = excluded.at",
     )
+    .bind(user)
     .bind(key)
     .bind(Mark::from(status).as_str())
     .execute(pool)
@@ -196,14 +220,15 @@ pub async fn set_manual(pool: &SqlitePool, key: &str, status: WatchStatus) -> an
 #[derive(sqlx::FromRow)]
 struct Before {
     imdb_id: String,
-    plex_at: Option<i64>,
-    plex_episodes: Option<i64>,
-    plex_played: Option<i64>,
+    arrived_at: Option<i64>,
+    episodes: i64,
+    played: i64,
     /// When it was last played, if it was Watched.
     watched_at: Option<i64>,
 }
 
-/// Replace what Plex says with a fresh scan, noting the shows that gained an episode.
+/// Replace what Plex says about `user` with a fresh scan, noting the shows that gained
+/// an episode.
 ///
 /// Returns how many titles have been played. A title that was Watched and is gone from
 /// Plex stays Watched: deleting it does not unsee it.
@@ -212,6 +237,7 @@ struct Before {
 /// Returns an error if any query fails (nothing is replaced then).
 pub async fn replace_plex(
     pool: &SqlitePool,
+    user: UserId,
     records: &[WatchRecord],
     now: i64,
 ) -> anyhow::Result<usize> {
@@ -228,37 +254,47 @@ pub async fn replace_plex(
     // without waiting, if anything else wrote in between.
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let before: HashMap<String, Before> = sqlx::query_as::<_, Before>(
-        "SELECT e.imdb_id, e.plex_at, e.plex_episodes, e.plex_played, w.at AS watched_at
-         FROM show_episodes e
+        "SELECT p.imdb_id, p.arrived_at, p.episodes, p.played, w.at AS watched_at
+         FROM plex_shows p
          LEFT JOIN watch_state w
-           ON w.imdb_id = e.imdb_id AND w.source = 'plex' AND w.status = 'watched'",
+           ON w.user_id = p.user_id AND w.imdb_id = p.imdb_id
+              AND w.source = 'plex' AND w.status = 'watched'
+         WHERE p.user_id = ?",
     )
+    .bind(user)
     .fetch_all(&mut *tx)
     .await?
     .into_iter()
     .map(|b| (b.imdb_id.clone(), b))
     .collect();
 
-    sqlx::query("DELETE FROM watch_state WHERE source = 'plex' AND status <> 'watched'")
-        .execute(&mut *tx)
-        .await?;
     sqlx::query(
-        "UPDATE show_episodes SET plex_at = NULL, plex_episodes = NULL, plex_played = NULL",
+        "DELETE FROM watch_state WHERE user_id = ? AND source = 'plex' AND status <> 'watched'",
     )
+    .bind(user)
     .execute(&mut *tx)
     .await?;
+    sqlx::query("DELETE FROM plex_shows WHERE user_id = ?")
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
     let mut played = 0;
     for (key, r) in best {
         let prev = before.get(key);
-        sqlx::query("DELETE FROM watch_state WHERE source = 'plex' AND imdb_id = ?")
-            .bind(key)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "DELETE FROM watch_state WHERE user_id = ? AND source = 'plex' AND imdb_id = ?",
+        )
+        .bind(user)
+        .bind(key)
+        .execute(&mut *tx)
+        .await?;
         if let Some(mark) = plex_mark(r, prev) {
             played += 1;
             sqlx::query(
-                "INSERT INTO watch_state (imdb_id, source, status, at) VALUES (?, 'plex', ?, ?)",
+                "INSERT INTO watch_state (user_id, imdb_id, source, status, at)
+                 VALUES (?, ?, 'plex', ?, ?)",
             )
+            .bind(user)
             .bind(key)
             .bind(mark.as_str())
             .bind(r.played_at)
@@ -270,24 +306,22 @@ pub async fn replace_plex(
         };
         // More episodes, and more of them unplayed: one that was played before this sync
         // is not new, even when others (specials, say) were never played.
-        let grew = prev
-            .and_then(|p| p.plex_episodes.zip(p.plex_played))
-            .is_some_and(|(n, seen)| total > n && total - r.played > n - seen);
-        let plex_at = if r.played >= total {
+        let grew =
+            prev.is_some_and(|p| total > p.episodes && total - r.played > p.episodes - p.played);
+        let arrived_at = if r.played >= total {
             None
         } else if grew {
             Some(now)
         } else {
-            prev.and_then(|p| p.plex_at)
+            prev.and_then(|p| p.arrived_at)
         };
         sqlx::query(
-            "INSERT INTO show_episodes (imdb_id, plex_at, plex_episodes, plex_played)
-             VALUES (?, ?, ?, ?)
-             ON CONFLICT(imdb_id) DO UPDATE SET plex_at = excluded.plex_at,
-                 plex_episodes = excluded.plex_episodes, plex_played = excluded.plex_played",
+            "INSERT INTO plex_shows (user_id, imdb_id, arrived_at, episodes, played)
+             VALUES (?, ?, ?, ?, ?)",
         )
+        .bind(user)
         .bind(key)
-        .bind(plex_at)
+        .bind(arrived_at)
         .bind(total)
         .bind(r.played)
         .execute(&mut *tx)
@@ -306,10 +340,8 @@ fn plex_mark(r: &WatchRecord, prev: Option<&Before>) -> Option<Mark> {
         return Some(Mark::Watched);
     }
     // Fully played before, and only gained episodes since: still Watched.
-    let untouched = prev.is_some_and(|p| {
-        p.watched_at.is_some_and(|at| r.played_at <= at)
-            && p.plex_played.is_some_and(|n| r.played >= n)
-    });
+    let untouched = prev
+        .is_some_and(|p| p.watched_at.is_some_and(|at| r.played_at <= at) && r.played >= p.played);
     Some(if untouched {
         Mark::Watched
     } else {
@@ -317,22 +349,26 @@ fn plex_mark(r: &WatchRecord, prev: Option<&Before>) -> Option<Mark> {
     })
 }
 
-/// Replace what the user's `AniList` list says.
+/// Replace what `user`'s `AniList` list says.
 ///
 /// # Errors
 /// Returns an error if any query fails (nothing is replaced then).
 pub async fn replace_anilist(
     pool: &SqlitePool,
+    user: UserId,
     rows: &[(String, Mark, i64)],
 ) -> anyhow::Result<()> {
     let mut tx = pool.begin().await?;
-    sqlx::query("DELETE FROM watch_state WHERE source = 'anilist'")
+    sqlx::query("DELETE FROM watch_state WHERE user_id = ? AND source = 'anilist'")
+        .bind(user)
         .execute(&mut *tx)
         .await?;
     for (key, mark, at) in rows {
         sqlx::query(
-            "INSERT INTO watch_state (imdb_id, source, status, at) VALUES (?, 'anilist', ?, ?)",
+            "INSERT INTO watch_state (user_id, imdb_id, source, status, at)
+             VALUES (?, ?, 'anilist', ?, ?)",
         )
+        .bind(user)
         .bind(key)
         .bind(mark.as_str())
         .bind(at)
@@ -344,7 +380,7 @@ pub async fn replace_anilist(
 }
 
 /// Note `(imdb_id, unix time)` episode arrivals on the streaming services, keeping the
-/// latest per show.
+/// latest per show. What a service carries is the same for everybody.
 ///
 /// # Errors
 /// Returns an error if any query fails.
@@ -354,7 +390,7 @@ pub async fn record_streaming(pool: &SqlitePool, arrivals: &[(String, i64)]) -> 
         sqlx::query(
             "INSERT INTO show_episodes (imdb_id, streaming_at) VALUES (?, ?)
              ON CONFLICT(imdb_id) DO UPDATE SET
-                 streaming_at = MAX(COALESCE(streaming_at, 0), excluded.streaming_at)",
+                 streaming_at = MAX(streaming_at, excluded.streaming_at)",
         )
         .bind(key)
         .bind(at)
@@ -564,7 +600,7 @@ mod store_tests {
     }
 
     async fn state(pool: &SqlitePool) -> (WatchStatus, bool) {
-        let s = load(pool, Some("tt1"))
+        let s = load(pool, UserId::OWNER, Some("tt1"))
             .await
             .unwrap()
             .get("tt1")
@@ -575,7 +611,7 @@ mod store_tests {
 
     /// Sync one Plex scan at `now` and read the state back.
     async fn sync(pool: &SqlitePool, r: WatchRecord, now: i64) -> (WatchStatus, bool) {
-        replace_plex(pool, &[r], now).await.unwrap();
+        replace_plex(pool, UserId::OWNER, &[r], now).await.unwrap();
         state(pool).await
     }
 
@@ -615,7 +651,9 @@ mod store_tests {
         let (pool, _dir) = fresh_pool().await;
         let later = i64::MAX / 4; // after the press below, whenever this test runs
         sync(&pool, show(9, 11, 60), 100).await;
-        set_manual(&pool, "tt1", Watched).await.unwrap();
+        set_manual(&pool, UserId::OWNER, "tt1", Watched)
+            .await
+            .unwrap();
         assert_eq!(
             sync(&pool, show(10, 12, 150), later).await,
             (Watched, false)
@@ -628,13 +666,13 @@ mod store_tests {
         let (pool, _dir) = fresh_pool().await;
         sync(&pool, show(10, 10, 60), 100).await;
         assert_eq!(sync(&pool, show(10, 11, 60), 200).await, (Watched, true));
-        replace_plex(&pool, &[], 300).await.unwrap();
+        replace_plex(&pool, UserId::OWNER, &[], 300).await.unwrap();
         assert_eq!(state(&pool).await, (Watched, false), "nothing left to play");
         // Back in the library with more episodes: a first sight, not an arrival.
         assert_eq!(sync(&pool, show(0, 20, 0), 400).await, (Unseen, false));
         // One only started does go.
         sync(&pool, show(1, 20, 450), 500).await;
-        replace_plex(&pool, &[], 600).await.unwrap();
+        replace_plex(&pool, UserId::OWNER, &[], 600).await.unwrap();
         assert_eq!(state(&pool).await, (Unseen, false));
     }
 
@@ -648,7 +686,9 @@ mod store_tests {
     #[tokio::test]
     async fn an_unplayed_plex_copy_leaves_a_rated_show_watched() {
         let (pool, _dir) = fresh_pool().await;
-        user_data::set_rating(&pool, "tt1", 8).await.unwrap();
+        user_data::set_rating(&pool, UserId::OWNER, "tt1", 8)
+            .await
+            .unwrap();
         let later = i64::MAX / 4; // after the rating, whenever this test runs
                                   // First sight is not an arrival; a new episode is.
         assert_eq!(sync(&pool, show(0, 10, 0), later).await, (Watched, false));
@@ -665,7 +705,12 @@ mod store_tests {
             [show(0, 10, 0), show(10, 10, 60)],
             [show(10, 10, 60), show(0, 10, 0)],
         ] {
-            assert_eq!(replace_plex(&pool, &records, 100).await.unwrap(), 1);
+            assert_eq!(
+                replace_plex(&pool, UserId::OWNER, &records, 100)
+                    .await
+                    .unwrap(),
+                1
+            );
             assert_eq!(state(&pool).await, (Watched, false));
         }
     }
@@ -674,12 +719,14 @@ mod store_tests {
     async fn a_scan_replaces_only_plex_rows() {
         let (pool, _dir) = fresh_pool().await;
         sync(&pool, show(1, 10, 60), 100).await;
-        set_manual(&pool, "tt2", Watched).await.unwrap();
-        replace_anilist(&pool, &[("tt3".into(), Mark::InProgress, 5)])
+        set_manual(&pool, UserId::OWNER, "tt2", Watched)
             .await
             .unwrap();
-        replace_plex(&pool, &[], 200).await.unwrap();
-        let all = load(&pool, None).await.unwrap();
+        replace_anilist(&pool, UserId::OWNER, &[("tt3".into(), Mark::InProgress, 5)])
+            .await
+            .unwrap();
+        replace_plex(&pool, UserId::OWNER, &[], 200).await.unwrap();
+        let all = load(&pool, UserId::OWNER, None).await.unwrap();
         assert!(!all.contains_key("tt1"));
         assert_eq!(all["tt2"].status, Watched);
         assert_eq!(all["tt3"].status, InProgress);
@@ -688,7 +735,9 @@ mod store_tests {
     #[tokio::test]
     async fn pressing_watched_again_clears_the_badge() {
         let (pool, _dir) = fresh_pool().await;
-        set_manual(&pool, "tt1", Watched).await.unwrap();
+        set_manual(&pool, UserId::OWNER, "tt1", Watched)
+            .await
+            .unwrap();
         sqlx::query("UPDATE watch_state SET at = 1000")
             .execute(&pool)
             .await
@@ -697,7 +746,9 @@ mod store_tests {
             .await
             .unwrap();
         assert_eq!(state(&pool).await, (Watched, true));
-        set_manual(&pool, "tt1", Watched).await.unwrap();
+        set_manual(&pool, UserId::OWNER, "tt1", Watched)
+            .await
+            .unwrap();
         assert_eq!(state(&pool).await, (Watched, false));
     }
 
@@ -747,8 +798,10 @@ mod store_tests {
             key: "tt2".into(),
             ..show(1, 10, 1_672_531_200)
         };
-        replace_plex(&pool, &[r], 1_700_000_000).await.unwrap();
-        let all = load(&pool, None).await.unwrap();
+        replace_plex(&pool, UserId::OWNER, &[r], 1_700_000_000)
+            .await
+            .unwrap();
+        let all = load(&pool, UserId::OWNER, None).await.unwrap();
         assert_eq!(all["tt1"].status, Watched);
         assert_eq!(all["tt2"].status, InProgress);
     }

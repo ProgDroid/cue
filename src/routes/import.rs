@@ -2,6 +2,7 @@ use actix_web::{web, HttpResponse, Responder};
 use sqlx::SqlitePool;
 
 use crate::db::user_data;
+use crate::db::users::UserId;
 use crate::import::imdb_ratings;
 use crate::services::embeddings::{backfill_rated, Embedder};
 
@@ -21,7 +22,7 @@ pub async fn import_ratings(
     if parsed.rows.is_empty() {
         return HttpResponse::BadRequest().json(serde_json::json!({ "error": "no_ratings_found" }));
     }
-    match user_data::import_ratings(pool.get_ref(), &parsed.rows).await {
+    match user_data::import_ratings(pool.get_ref(), UserId::OWNER, &parsed.rows).await {
         Ok(outcome) => {
             if let Some(embedder) = embedder {
                 match backfill_rated(pool.get_ref(), embedder.get_ref()).await {

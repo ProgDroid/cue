@@ -3,6 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use sqlx::SqlitePool;
 
+use crate::db::users::UserId;
 use crate::db::watch_state::{self, WatchState};
 use crate::models::{Service, TitleDto, TitleKind, TitleListItem, TitleListRow, TitleRow};
 
@@ -67,12 +68,15 @@ fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
-/// Fetch every title in the slim list shape (services, genres, user-data; no
+/// Fetch every title in the slim list shape (services, genres, `user`'s own data; no
 /// `desc`/`cast`).
 ///
 /// # Errors
 /// Returns an error if any database query fails.
-pub async fn fetch_catalogue(pool: &SqlitePool) -> anyhow::Result<Vec<TitleListItem>> {
+pub async fn fetch_catalogue(
+    pool: &SqlitePool,
+    user: UserId,
+) -> anyhow::Result<Vec<TitleListItem>> {
     let rows: Vec<TitleListRow> = sqlx::query_as(
         "SELECT id, imdb_id, title, year, type, score, anilist_score, length\n         FROM titles ORDER BY id",
     )
@@ -100,12 +104,15 @@ pub async fn fetch_catalogue(pool: &SqlitePool) -> anyhow::Result<Vec<TitleListI
         genre_map.entry(tid).or_default().push(g);
     }
 
-    let ratings = sqlx::query_as::<_, (String, i64)>("SELECT imdb_id, rating FROM user_ratings")
-        .fetch_all(pool)
-        .await?;
+    let ratings = sqlx::query_as::<_, (String, i64)>(
+        "SELECT imdb_id, rating FROM user_ratings WHERE user_id = ?",
+    )
+    .bind(user)
+    .fetch_all(pool)
+    .await?;
     let rating_map: HashMap<String, i64> = ratings.into_iter().collect();
 
-    let states = watch_state::load(pool, None).await?;
+    let states = watch_state::load(pool, user, None).await?;
 
     let new_since = load_new_since(pool, unix_now()).await?;
 
@@ -135,11 +142,15 @@ pub async fn fetch_catalogue(pool: &SqlitePool) -> anyhow::Result<Vec<TitleListI
     Ok(out)
 }
 
-/// Fetch one fully-hydrated title (services, genres, cast, user-data).
+/// Fetch one fully-hydrated title (services, genres, cast, `user`'s own data).
 ///
 /// # Errors
 /// Returns an error if any database query fails.
-pub async fn fetch_title(pool: &SqlitePool, id: i64) -> anyhow::Result<Option<TitleDto>> {
+pub async fn fetch_title(
+    pool: &SqlitePool,
+    user: UserId,
+    id: i64,
+) -> anyhow::Result<Option<TitleDto>> {
     let Some(r) = sqlx::query_as::<_, TitleRow>(
         "SELECT id, imdb_id, title, year, type, score, anilist_score, length, description\n         FROM titles WHERE id = ?",
     )
@@ -197,12 +208,14 @@ pub async fn fetch_title(pool: &SqlitePool, id: i64) -> anyhow::Result<Option<Ti
     .await?;
 
     let (state, rating) = if let Some(key) = r.imdb_id.as_ref() {
-        let rating =
-            sqlx::query_scalar::<_, i64>("SELECT rating FROM user_ratings WHERE imdb_id = ?")
-                .bind(key)
-                .fetch_optional(pool)
-                .await?;
-        let state = watch_state::load(pool, Some(key)).await?.remove(key);
+        let rating = sqlx::query_scalar::<_, i64>(
+            "SELECT rating FROM user_ratings WHERE user_id = ? AND imdb_id = ?",
+        )
+        .bind(user)
+        .bind(key)
+        .fetch_optional(pool)
+        .await?;
+        let state = watch_state::load(pool, user, Some(key)).await?.remove(key);
         (state.unwrap_or_default(), rating)
     } else {
         (WatchState::default(), None)
@@ -237,6 +250,7 @@ mod tests {
     use sqlx::SqlitePool;
 
     use super::fetch_title;
+    use crate::db::users::UserId;
     use crate::db::{init_pool, seed::seed_if_empty};
 
     async fn seeded_pool() -> (SqlitePool, tempfile::TempDir) {
@@ -282,7 +296,7 @@ mod tests {
             .await
             .unwrap();
 
-        let dto = fetch_title(&pool, 1).await.unwrap().unwrap();
+        let dto = fetch_title(&pool, UserId::OWNER, 1).await.unwrap().unwrap();
         assert!(
             dto.watchable.contains(&"plex".to_string()),
             "watchable should include plex; got {:?}",
@@ -307,11 +321,11 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let list = super::fetch_catalogue(&pool).await.unwrap();
+        let list = super::fetch_catalogue(&pool, UserId::OWNER).await.unwrap();
         let bad = list.iter().find(|t| t.id == 1).unwrap();
         assert_eq!(bad.new_since, None, "unparseable added_at is never new");
         assert!(list.len() > 1, "the rest of the catalogue still loads");
-        let dto = fetch_title(&pool, 1).await.unwrap().unwrap();
+        let dto = fetch_title(&pool, UserId::OWNER, 1).await.unwrap().unwrap();
         assert_eq!(dto.new_since, None);
         // The NULL is skipped, not read as epoch 0 (which a `now` near the
         // epoch would otherwise report as "new since 0").

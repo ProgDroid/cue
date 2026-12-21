@@ -1,4 +1,4 @@
-//! The user's own `AniList` list.
+//! One person's `AniList` list.
 //!
 //! It holds what they are watching or finished, and their scores, which are stored next
 //! to their other ratings. `AniList` scores each season; cue rates the whole show, so the
@@ -12,6 +12,7 @@ use sqlx::SqlitePool;
 
 use super::anilist::{load_map, AnimeIdMap, ANILIST_URL, REQUEST_GAP};
 use crate::db::user_data;
+use crate::db::users::UserId;
 use crate::db::watch_state::{self, Mark};
 use crate::import::imdb_ratings::RatedTitle;
 use crate::models::TitleKind;
@@ -229,32 +230,39 @@ async fn fetch_list(client: &reqwest::Client, user: &str) -> anyhow::Result<Vec<
     Ok(all)
 }
 
-/// Store what the list says. Returns how many scores are stored.
-async fn store(pool: &SqlitePool, entries: Vec<Entry>, map: &AnimeIdMap) -> anyhow::Result<usize> {
+/// Store what the list says about `user`. Returns how many scores are stored.
+async fn store(
+    pool: &SqlitePool,
+    user: UserId,
+    entries: Vec<Entry>,
+    map: &AnimeIdMap,
+) -> anyhow::Result<usize> {
     anyhow::ensure!(!entries.is_empty(), "the AniList list is empty");
-    watch_state::replace_anilist(pool, &states(&entries, map)).await?;
+    watch_state::replace_anilist(pool, user, &states(&entries, map)).await?;
     let ratings = combine(entries, map);
     anyhow::ensure!(!ratings.is_empty(), "the AniList list has no scores");
-    user_data::replace_anilist_ratings(pool, &ratings).await
+    user_data::replace_anilist_ratings(pool, user, &ratings).await
 }
 
-/// Sync `user`'s `AniList` list: statuses into `watch_state`, scores into `user_ratings`,
-/// and embed the titles outside the catalogue so For you learns from them. Returns how
-/// many scores are stored.
+/// Sync the `AniList` list of the member called `list` into `user`'s account.
+///
+/// Statuses go into `watch_state` and scores into `user_ratings`; titles outside the
+/// catalogue are embedded so For you learns from them. Returns how many scores are stored.
 ///
 /// # Errors
 /// Returns an error, leaving what is stored alone, if the list or the id map cannot be
 /// fetched or the list is empty. A list without scores keeps the stored ratings.
 pub async fn sync(
     pool: &SqlitePool,
+    user: UserId,
     data_dir: &Path,
-    user: &str,
+    list: &str,
     embedder: Option<&dyn Embedder>,
 ) -> anyhow::Result<usize> {
     std::fs::create_dir_all(data_dir)?;
     let client = crate::http::client(crate::http::SYNC_TIMEOUT);
     let map = load_map(&client, &data_dir.join("anime-list-full.json")).await?;
-    let stored = store(pool, fetch_list(&client, user).await?, &map).await?;
+    let stored = store(pool, user, fetch_list(&client, list).await?, &map).await?;
     if let Some(embedder) = embedder {
         backfill_rated(pool, embedder).await?;
     }
@@ -365,14 +373,22 @@ mod tests {
         let pool = crate::db::init_pool(&url).await.unwrap();
         let list = LIST.replacen(r#"{"score":100"#, r#"{"status":"CURRENT","score":100"#, 1);
         let (entries, _) = parse_chunk(&list).unwrap();
-        assert_eq!(store(&pool, entries, &map()).await.unwrap(), 2);
-        let all = watch_state::load(&pool, None).await.unwrap();
+        // Somebody other than the owner, who must get none of it.
+        let user = UserId(2);
+        sqlx::query("INSERT INTO users (id, is_admin, must_change) VALUES (2, 0, 0)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(store(&pool, user, entries, &map()).await.unwrap(), 2);
+        let all = watch_state::load(&pool, user, None).await.unwrap();
+        let owners = watch_state::load(&pool, UserId::OWNER, None).await.unwrap();
+        assert!(owners.is_empty(), "{owners:?}");
         // Scored, but one season is still being watched.
         assert_eq!(all["tt1"].status, crate::models::WatchStatus::InProgress);
 
         // An empty answer leaves everything alone.
-        assert!(store(&pool, vec![], &map()).await.is_err());
-        let after = watch_state::load(&pool, None).await.unwrap();
+        assert!(store(&pool, user, vec![], &map()).await.is_err());
+        let after = watch_state::load(&pool, user, None).await.unwrap();
         assert_eq!(after, all);
     }
 
