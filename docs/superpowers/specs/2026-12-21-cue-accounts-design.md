@@ -1,7 +1,7 @@
 # cue accounts: design
 
-Date: 2026-12-21. Bead: `cue-eel.4`. Replaces decision D7 (no auth). Status: waiting for approval.
-Approval covers stage 1 only. Reviewed: `../reviews/2026-12-21-cue-accounts-design-redteam.md`.
+Date: 2026-12-21. Bead: `cue-eel.4`. Replaces decision D7 (no auth). Status: stage 1 approved
+2026-12-21; the later stages get their own approval. Reviewed: `../reviews/2026-12-21-cue-accounts-design-redteam.md`.
 
 ## Why
 
@@ -35,18 +35,17 @@ or changed what their account shows.
    Plex account, and hosts without Plex, and it stops when Plex's sign-in does.
 3. **Both.** A cue password for everyone, and a Plex button for those with a full Plex account.
 
-**Recommended: build 1 first and add the Plex button (3) later if it earns its place.** Stage 1 is the
-same for both. The user said Plex sign-in "does make some sense" but has not chosen, and whether the
-button helps depends on the second person's Plex profile: one inside another person's account cannot
-sign in by itself.
+**Chosen: 3, in stages, with the Plex button last.** The user wants the button for other people who host
+cue, even if the second person here cannot use it: a profile inside another person's account cannot
+sign in by itself. The user is not sure which kind that profile is; the Plex check lists it.
 
 A reverse proxy that passes on a signed-in name was dropped: every host would need one, and the name
 could be faked wherever cue can be reached directly.
 
 **Managing people, in Settings or by command.** A command in the container (`add`, `list`, `reset`,
 `remove`) would do away with the admin role, the people list, the forced password change and the open
-"Create your account" page. Recommended: Settings, because the command needs a terminal on the server
-every time. The user decides.
+"Create your account" page. **Chosen: Settings**, shown only to admins, because the command needs a
+terminal on the server every time.
 
 ## Before stage 1: the Plex check
 
@@ -81,6 +80,8 @@ It takes no cue code, and settles whether stage 2 is possible before the databas
 - The sign-in page says so when the connection is not encrypted.
 - After 5 wrong passwords for one name, each further try for it must wait, doubling up to a
   minute. The count is kept in memory. People already signed in are not affected.
+- The admin parts of Settings are not shown to anyone else, and the server refuses those requests from
+  them too.
 - Every `/api` route needs a session except the health check, sign-in, and first-account creation,
   which is refused once the first account exists. New routes are protected by default: the open
   ones are the listed exception. Starting a sync and managing people need an admin.
@@ -133,8 +134,8 @@ Each gets its own short design and approval.
 - To settle then: profiles with a PIN, renewing tokens, how a person learns that theirs stopped
   working, and token storage. A stored token makes every database copy a secret.
 
-**Stage 3: a "Sign in with Plex" button.** Only if the second person has a full Plex account. It never
-creates an account, and the password keeps working.
+**Stage 3: a "Sign in with Plex" button**, for anyone with a full Plex account who connected it in
+stage 2. It never creates an account, and the password keeps working.
 
 ## Tests that matter
 
