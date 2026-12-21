@@ -53,6 +53,13 @@ One small read-only script, run by the user, reads the same Plex library as each
 the plays. It also tries a wrong token, which must be refused and not answered as the server's owner.
 It takes no cue code, and settles whether stage 2 is possible before the database changes for good.
 
+**Result, 2026-12-21: it works.** Switching to a profile inside the owner's account gave a token whose
+account id matched, and the server answered with that profile's own plays, clearly different from the
+owner's; the user confirmed they looked right. A wrong token and no token were both refused (401).
+The second person's profiles have no PIN and no sign-in of their own, so the Plex button cannot serve
+them; it can serve the account owner and other hosts. Not tested: an expired token, a profile with
+a PIN, a full Plex account.
+
 ## Stage 1: accounts
 
 ### What people see
@@ -65,7 +72,8 @@ It takes no cue code, and settles whether stage 2 is possible before the databas
 - **Settings, everyone:** change password, sign out, sign out everywhere, IMDb import.
 - **Settings, admin only:** Sync now; the list of people, with add (name and a first password),
   reset password, make or unmake admin, and remove. Removing asks for confirmation, says that the
-  person's ratings go too, and is refused for the last admin.
+  person's ratings go too, and is refused for the last admin and, until stage 2, for the first
+  account, which receives the server's Plex and AniList data.
 
 ### Rules
 
@@ -74,12 +82,15 @@ It takes no cue code, and settles whether stage 2 is possible before the databas
 - A person signing in with a password someone else set must choose a new one before anything else.
 - A session is a random token in an `HttpOnly`, `SameSite=Lax` cookie, `Secure` when the request
   came over HTTPS, directly or as a reverse proxy reports it. The database keeps
-  only its hash, so a copied database cannot be used to sign in. It lasts 90 days from the last visit and survives restarts and updates.
+  only its hash, so a copied database cannot be used to sign in. (It does hold the
+  password hashes, so treat a copy as private.) It lasts 90 days from the last visit and survives restarts and updates.
 - Changing or resetting a password ends that person's other sessions. Removing a person ends all
   of theirs.
 - The sign-in page says so when the connection is not encrypted.
 - After 5 wrong passwords for one name, each further try for it must wait, doubling up to a
-  minute. The count is kept in memory. People already signed in are not affected.
+  minute. The count is kept in memory. People already signed in stay signed in and can still change
+  their password. Someone who keeps guessing at a name can keep its owner from signing in on a new
+  device.
 - The admin parts of Settings are not shown to anyone else, and the server refuses those requests from
   them too.
 - Every `/api` route needs a session except the health check, sign-in, and first-account creation,
