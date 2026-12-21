@@ -13,7 +13,7 @@ metadata:
 - **A release with a migration cannot be rolled back by pulling the old image:** sqlx refuses a database holding a migration the binary does not know. Tell him to copy the database before deploying, every time there is a new file in `migrations/`.
 - A red CI run may still have published the image: the audit job is `continue-on-error` and the image scan runs after the push. Read which step failed. Look at the latest run at session start.
 - Debian's fixes lag in the base image, so the runtime stage runs `apt-get upgrade` and is never cached (`no-cache-filters: runtime`).
-- Run tests and lint side by side with `CARGO_TARGET_DIR=target/clippy-only` on the clippy command; sharing one build folder makes them wait for each other. A build from nothing takes about 12 minutes (2026-12-21), so a silent `cargo test` may only be compiling: look for `rustc` or `rust-lld` before calling it stuck.
+- Run tests and lint side by side in two fast build folders, see [[cue-fast-local-builds]]. In the repo's own `target/` a build from nothing takes about 12 minutes, so a silent `cargo test` may only be compiling.
 
 **Checking the live server**
 - Portainer MCP, GET only: container inspect (image label `org.opencontainers.image.revision` = deployed commit) and logs. Inspect sometimes fails with "outputSchema defined": retry it, or read the version from the log lines.
