@@ -7,7 +7,7 @@ metadata:
   modified: 2026-12-17T21:07:26.136Z
 ---
 
-## Latest (2026-12-20: For you fixed a second time, episode check fixed, neither confirmed by a 04:00 sync yet). 2026-12-19: watch status live on the server, statuses confirmed, no New episodes badge seen yet
+## Latest (2026-12-21: request time limits added; the 04:00 sync ran on both 2026-12-20 fixes, results below). 2026-12-19: watch status live on the server, statuses confirmed, no New episodes badge seen yet
 
 Bead `cue-687` (closed); design and the user's rulings in `docs/superpowers/specs/2026-12-18-cue-watch-status-design.md`. Live checks after the deploy: `cue-bm9.11`.
 
@@ -15,7 +15,7 @@ Bead `cue-687` (closed); design and the user's rulings in `docs/superpowers/spec
 - **A show with nothing left to watch must not be recommended**, even one he loves (DanDaDan between seasons). Judge new ideas for For you against that.
 - **Confirmed live (2026-12-19):** statuses look right on the real library, and For you is exactly To watch minus rated 4 or lower.
 - **Still unverified:** no badge has ever appeared on real data. The one candidate, The Apothecary Diaries, rightly had none: he had finished season 3 and rated it that day. How late episodes are reported is open too.
-- **Episode check fixed 2026-12-20 (`cue-eel.17`), live proof pending (`cue-bm9.11`):** it read from 30 days back and three nights of requests never reached the present; now 7 days at most. Measured on real pages: the latest 2.5 days had about 10 ordinary new episodes a day, all Crunchyroll, but old seasons are listed again in bulk (37 Mob Psycho 100 episodes in one second, 12 of Dr. STONE season 3). Those re-listings made the old-show rule wrong: it must use the episode's own air year, not the show's last year, or a running show gives a false badge. Where the server's check had been stuck was never seen.
+- **Episode check fixed 2026-12-20 (`cue-eel.17`), live proof pending (`cue-bm9.11`):** it read from 30 days back and three nights of requests never reached the present; now 7 days at most. Measured on real pages: the latest 2.5 days had about 10 ordinary new episodes a day, all Crunchyroll, but old seasons are listed again in bulk (37 Mob Psycho 100 episodes in one second, 12 of Dr. STONE season 3). Those re-listings made the old-show rule wrong: it must use the episode's own air year, not the show's last year, or a running show gives a false badge. Where the server's check had been stuck was never seen. **First night, 2026-12-21:** started 168 h back, 250 changes read, 74 counted, stopped 100 h back, so "caught up" is expected on the second or third night.
 - **If badges come late or wrong,** the alternative not taken is one lookup per finished show (`/shows/{imdb id}` with `series_granularity=episode`, `availableSince` per episode; documented, not tried). In the saved pages all Disney+ changes sat in one batch and the latest 2.5 days had none, so Disney+ may be reported in lumps and late, against a two-day grace.
 
 ## Earlier on 2026-12-18: For you reworked, all live on the server
@@ -28,7 +28,7 @@ How to ship, check the server, test upgrades and measure ranking: [[cue-ship-che
 - **Scores:** a source's 0 means unscored and is dropped in `merge`. AniList public scores are stored 0-10 and refresh weekly.
 - Also shipped: 32 RUSTSEC advisories cleared (actix-files 0.7, sqlx 0.9), Rust pinned in three places, compressed responses, Plex art resized by Plex's transcoder.
 - **Leaving soon is dropped:** MOTN has no expiry data for UK Disney+/Crunchyroll (Netflix as a control returned plenty).
-- **Open:** `cue-eel.9`: the 2026-12-17 index fix was only half; on 2026-12-20 the first For you call after the sync still took 37 s (vector read, cold disk). Second fix: shared in-memory `VectorStore`, warmed after each sync. Close when the live log shows `for-you ready in` and the first call is fast; ask the user not to open it first. Next ideas are in `docs/parking-lot.md` (login; per-part AniList scores).
+- **Open:** `cue-eel.9`: the 2026-12-17 index fix was only half; on 2026-12-20 the first For you call after the sync still took 37 s (vector read, cold disk). Second fix: shared in-memory `VectorStore`, warmed after each sync. 2026-12-21 log: vectors read in 47 s after the sync, `for-you ready in 48.1s` at 04:03. Close when the user says the first call is fast; ask the user not to open it first. Next ideas are in `docs/parking-lot.md` (login; per-part AniList scores).
 
 ## 2026-12-17 — live-verify pass on the home deployment, For you slowness fixed
 
