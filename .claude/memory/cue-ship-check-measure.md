@@ -10,7 +10,7 @@ metadata:
 **Shipping**
 - The user lets the agent push to `main` once tests and clippy pass (2026-12-18, "you can push to main whenever"; he still says so per feature). A push touching code publishes `latest`; he pulls and deploys himself, usually within minutes.
 - Wait for CI, then say plainly whether to pull, and what the update needs (new variable, database change, upload). He often deploys as soon as the push is mentioned.
-- **A release with a migration cannot be rolled back by pulling the old image:** sqlx refuses a database holding a migration the binary does not know. Tell him to copy the database before deploying, every time there is a new file in `migrations/`.
+- **A release with a migration cannot be rolled back by pulling the old image:** sqlx refuses a database holding a migration the binary does not know. Tell him to copy the database before deploying, every time there is a new file in `migrations/`, and into a folder that does not exist yet: `docker compose cp` into an existing one nests the copy inside it, and going back would then restore the older copy.
 - A red CI run may still have published the image: the audit job is `continue-on-error` and the image scan runs after the push. Read which step failed. Look at the latest run at session start.
 - Debian's fixes lag in the base image, so the runtime stage runs `apt-get upgrade` and is never cached (`no-cache-filters: runtime`).
 - Run tests and lint side by side in two fast build folders, see [[cue-fast-local-builds]]. In the repo's own `target/` a build from nothing takes about 12 minutes, so a silent `cargo test` may only be compiling.
@@ -26,6 +26,7 @@ metadata:
 **Testing an upgrade locally**
 - Migrations are pinned to LF; a CRLF copy changes sqlx's checksums and the app refuses a database made by the published image. Build images from `git -c core.autocrlf=false archive`.
 - Run the binary from a scratch directory, so dotenv cannot load the real keys and no outside service is called. Seed titles have no imdb_id: rating and watched writes return 422 until some are set.
+- **Trying new code on his real Plex before merging:** a scratch crate that depends on the repo by path, works in a temporary database and is started by a Python script that asks for the token at a hidden prompt; the user runs it, it saves counts and codes only. Try it on a stand-in first. Ask what a profile or title IS ("whose is this, or nobody's here?"), not "which one is X's": the second question gets an answer even when X has none.
 - **Sync behaviour can be tried without his Plex:** point the Plex setting at a small local HTTP server returning hand-written library responses, leave the other keys unset, and change its answers between syncs (1 of 10 played, all played, an episode added). It showed the whole status cycle on 2026-12-18. It proves our logic, never Plex's real field values.
 
 **Measuring a For you change**

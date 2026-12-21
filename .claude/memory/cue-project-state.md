@@ -7,13 +7,22 @@ metadata:
   modified: 2026-12-17T21:07:26.136Z
 ---
 
-## Latest: accounts stage 1 live on the server 2026-12-21, upgrade confirmed by the user
+## Latest: accounts stage 2 merged 2026-12-21 (own Plex profile and AniList list per person), not yet deployed
+
+Bead `cue-eel.20` (closed); design `docs/superpowers/specs/2026-12-21-cue-own-plex-anilist-design.md`; what the reviews found and what was accepted in `docs/superpowers/reviews/2026-12-21-cue-own-plex-anilist-build-review.md`. Live checks after the deploy: `cue-eel.24`.
+
+- **How it reads:** the server's one `PLEX_TOKEN` switches to a Plex Home profile each time; no key per person is stored. Tried on the user's real Plex with the final code before merging.
+- **The second person here has no Plex profile yet (2026-12-21).** The two other profiles in the Plex Home are not theirs; the agent had assumed so, and the design and both plan reviews repeated it until corrected. Do not judge usefulness or test data by those profiles.
+- **He chose the full build** over the reviewer's Plex-only version, although nobody in his home needs all of it yet: he wants cue to suit other hosts too.
+- **Migration 0016 is one way:** he has to copy the database into a NEW folder first (see [[cue-ship-check-measure]]).
+- **Left of accounts:** stage 3 `cue-eel.21` (separate Plex accounts, Sign in with Plex), PIN profiles `cue-eel.23`, phone layout `cue-eel.19`.
+
+## Earlier on 2026-12-21: accounts stage 1 live on the server, upgrade confirmed by the user
 
 Bead `cue-eel.4`; design `docs/superpowers/specs/2026-12-21-cue-accounts-design.md`, reviews of the build and what was accepted in `docs/superpowers/reviews/2026-12-21-cue-accounts-stage1-build-review.md`. Several people in one household, each with their own login; other hosts too.
 
 - **Confirmed 2026-12-21 by the user:** ratings, statuses and For you look the same after the upgrade (migration 0015, one way). Still to see (`cue-eel.22`): the first nightly sync storing Plex and AniList for account 1, a second account starting empty, and the README's container commands, which nobody has run.
 - **His rulings:** watching together on his Plex profile counts only for him; managing people is in Settings and shown only to admins; "Sign in with Plex" is still wanted, last, for other hosts.
-- **Next:** stage 2 `cue-eel.20` (own Plex and AniList per person; lifts the rule that account 1 cannot be removed), stage 3 `cue-eel.21`, phone layout `cue-eel.19`. The Plex check passed: profiles inside his account have no PIN and give their own plays.
 - **What the reviews taught:** isolation tests that pass prove little until a filter is broken on purpose; and one browser has one cookie for all its tabs, so a page must say whose it is.
 
 ## Earlier on 2026-12-21: request time limits added; the 04:00 sync ran on both 2026-12-20 fixes, results below. 2026-12-19: watch status live on the server, statuses confirmed, no New episodes badge seen yet
