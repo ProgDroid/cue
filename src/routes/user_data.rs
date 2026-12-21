@@ -3,6 +3,7 @@ use actix_web::{web, HttpResponse, Responder};
 use serde::Deserialize;
 use sqlx::SqlitePool;
 
+use crate::auth::CurrentUser;
 use crate::db::user_data::{self, KeyLookup};
 use crate::db::users::UserId;
 use crate::db::watch_state::{self, WatchState};
@@ -85,6 +86,7 @@ async fn respond_with_state(
 
 /// `PUT /api/titles/{id}/rating` — set the 1-10 rating.
 pub async fn set_rating(
+    user: CurrentUser,
     pool: web::Data<SqlitePool>,
     path: web::Path<i64>,
     body: web::Json<RatingBody>,
@@ -98,22 +100,24 @@ pub async fn set_rating(
         Ok(k) => k,
         Err(resp) => return *resp,
     };
-    let user = UserId::OWNER;
-    let written = user_data::set_rating(pool.get_ref(), user, &key, i64::from(rating)).await;
-    respond_with_state(pool.get_ref(), user, &key, written, Some(rating.into())).await
+    let written = user_data::set_rating(pool.get_ref(), user.id, &key, i64::from(rating)).await;
+    respond_with_state(pool.get_ref(), user.id, &key, written, Some(rating.into())).await
 }
 
 /// `DELETE /api/titles/{id}/rating` — clear the rating.
-pub async fn clear_rating(pool: web::Data<SqlitePool>, path: web::Path<i64>) -> impl Responder {
+pub async fn clear_rating(
+    user: CurrentUser,
+    pool: web::Data<SqlitePool>,
+    path: web::Path<i64>,
+) -> impl Responder {
     let key = match resolve_or_respond(pool.get_ref(), path.into_inner()).await {
         Ok(k) => k,
         Err(resp) => return *resp,
     };
-    let user = UserId::OWNER;
-    let written = user_data::clear_rating(pool.get_ref(), user, &key).await;
+    let written = user_data::clear_rating(pool.get_ref(), user.id, &key).await;
     respond_with_state(
         pool.get_ref(),
-        user,
+        user.id,
         &key,
         written,
         Some(serde_json::Value::Null),
@@ -123,6 +127,7 @@ pub async fn clear_rating(pool: web::Data<SqlitePool>, path: web::Path<i64>) -> 
 
 /// `PUT /api/titles/{id}/status` — set Not seen, In progress or Watched by hand.
 pub async fn set_status(
+    user: CurrentUser,
     pool: web::Data<SqlitePool>,
     path: web::Path<i64>,
     body: web::Json<StatusBody>,
@@ -131,9 +136,8 @@ pub async fn set_status(
         Ok(k) => k,
         Err(resp) => return *resp,
     };
-    let user = UserId::OWNER;
-    let written = watch_state::set_manual(pool.get_ref(), user, &key, body.status).await;
-    respond_with_state(pool.get_ref(), user, &key, written, None).await
+    let written = watch_state::set_manual(pool.get_ref(), user.id, &key, body.status).await;
+    respond_with_state(pool.get_ref(), user.id, &key, written, None).await
 }
 
 #[cfg(test)]
@@ -157,36 +161,19 @@ mod tests {
         .bind(imdb).fetch_one(pool).await.unwrap()
     }
 
-    // Register only the user-data routes — avoids spelling the App<impl
-    // ServiceFactory<...>> type and keeps the test app isolated from other
-    // handlers' Data deps (SyncRunner, Embedder, AskModel). Mirrors production
-    // wiring in `routes::configure`, including the shared `rating_json_config`,
-    // so the malformed-body 400 shape is exercised here too.
-    fn test_routes(cfg: &mut web::ServiceConfig) {
-        cfg.service(
-            web::resource("/api/titles/{id}/rating")
-                .app_data(rating_json_config())
-                .route(web::put().to(set_rating))
-                .route(web::delete().to(clear_rating)),
-        )
-        .service(
-            web::resource("/api/titles/{id}/status")
-                .app_data(rating_json_config())
-                .route(web::put().to(set_status)),
-        );
-    }
-
     #[actix_web::test]
     async fn put_rating_ok() {
         let (pool, _dir) = fresh_pool().await;
         let id = insert_title(&pool, Some("tt100")).await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
-                .configure(test_routes),
+                .configure(crate::routes::configure),
         )
         .await;
         let req = test::TestRequest::put()
+            .insert_header(auth.clone())
             .uri(&format!("/api/titles/{id}/rating"))
             .set_json(serde_json::json!({ "rating": 7 }))
             .to_request();
@@ -201,14 +188,16 @@ mod tests {
     async fn put_rating_out_of_range_is_400() {
         let (pool, _dir) = fresh_pool().await;
         let id = insert_title(&pool, Some("tt100")).await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
-                .configure(test_routes),
+                .configure(crate::routes::configure),
         )
         .await;
         for bad in [0, 11] {
             let req = test::TestRequest::put()
+                .insert_header(auth.clone())
                 .uri(&format!("/api/titles/{id}/rating"))
                 .set_json(serde_json::json!({ "rating": bad }))
                 .to_request();
@@ -219,13 +208,15 @@ mod tests {
     #[actix_web::test]
     async fn put_rating_unknown_title_is_404() {
         let (pool, _dir) = fresh_pool().await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
-                .configure(test_routes),
+                .configure(crate::routes::configure),
         )
         .await;
         let req = test::TestRequest::put()
+            .insert_header(auth.clone())
             .uri("/api/titles/4242/rating")
             .set_json(serde_json::json!({ "rating": 5 }))
             .to_request();
@@ -236,13 +227,15 @@ mod tests {
     async fn put_rating_null_imdb_is_422() {
         let (pool, _dir) = fresh_pool().await;
         let id = insert_title(&pool, None).await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
-                .configure(test_routes),
+                .configure(crate::routes::configure),
         )
         .await;
         let req = test::TestRequest::put()
+            .insert_header(auth.clone())
             .uri(&format!("/api/titles/{id}/rating"))
             .set_json(serde_json::json!({ "rating": 5 }))
             .to_request();
@@ -259,13 +252,15 @@ mod tests {
         user_data::set_rating(&pool, UserId::OWNER, "tt100", 8)
             .await
             .unwrap();
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool.clone()))
-                .configure(test_routes),
+                .configure(crate::routes::configure),
         )
         .await;
         let req = test::TestRequest::delete()
+            .insert_header(auth.clone())
             .uri(&format!("/api/titles/{id}/rating"))
             .to_request();
         let resp = test::call_service(&app, req).await;
@@ -285,14 +280,16 @@ mod tests {
         let (pool, _dir) = fresh_pool().await;
         let id = insert_title(&pool, Some("tt100")).await;
         let no_imdb = insert_title(&pool, None).await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
-                .configure(test_routes),
+                .configure(crate::routes::configure),
         )
         .await;
         let put = |id: i64, status: &str| {
             test::TestRequest::put()
+                .insert_header(auth.clone())
                 .uri(&format!("/api/titles/{id}/status"))
                 .set_json(serde_json::json!({ "status": status }))
                 .to_request()
@@ -319,13 +316,15 @@ mod tests {
     #[actix_web::test]
     async fn delete_rating_unknown_title_is_404() {
         let (pool, _dir) = fresh_pool().await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
-                .configure(test_routes),
+                .configure(crate::routes::configure),
         )
         .await;
         let req = test::TestRequest::delete()
+            .insert_header(auth.clone())
             .uri("/api/titles/4242/rating")
             .to_request();
         assert_eq!(test::call_service(&app, req).await.status(), 404);
@@ -335,13 +334,15 @@ mod tests {
     async fn delete_rating_null_imdb_is_422() {
         let (pool, _dir) = fresh_pool().await;
         let id = insert_title(&pool, None).await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
-                .configure(test_routes),
+                .configure(crate::routes::configure),
         )
         .await;
         let req = test::TestRequest::delete()
+            .insert_header(auth.clone())
             .uri(&format!("/api/titles/{id}/rating"))
             .to_request();
         let resp = test::call_service(&app, req).await;
@@ -354,14 +355,16 @@ mod tests {
     async fn put_rating_malformed_body_is_json_400() {
         let (pool, _dir) = fresh_pool().await;
         let id = insert_title(&pool, Some("tt100")).await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
-                .configure(test_routes),
+                .configure(crate::routes::configure),
         )
         .await;
         // `rating` is the wrong type — extraction fails before the handler runs.
         let req = test::TestRequest::put()
+            .insert_header(auth.clone())
             .uri(&format!("/api/titles/{id}/rating"))
             .set_json(serde_json::json!({ "rating": "seven" }))
             .to_request();
@@ -377,15 +380,17 @@ mod tests {
     async fn put_rating_negative_is_json_400() {
         let (pool, _dir) = fresh_pool().await;
         let id = insert_title(&pool, Some("tt100")).await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
-                .configure(test_routes),
+                .configure(crate::routes::configure),
         )
         .await;
         // With `rating: u8`, a negative value can't deserialize: it's rejected at
         // extraction as a malformed body, not by the 1-10 range check.
         let req = test::TestRequest::put()
+            .insert_header(auth.clone())
             .uri(&format!("/api/titles/{id}/rating"))
             .set_json(serde_json::json!({ "rating": -3 }))
             .to_request();

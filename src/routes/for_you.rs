@@ -5,14 +5,15 @@ use std::sync::Arc;
 use actix_web::{web, HttpResponse};
 use sqlx::SqlitePool;
 
-use crate::db::users::UserId;
+use crate::auth::CurrentUser;
 use crate::services::for_you::ForYouService;
 
 pub async fn get_for_you(
+    user: CurrentUser,
     pool: web::Data<SqlitePool>,
     svc: web::Data<Arc<ForYouService>>,
 ) -> HttpResponse {
-    match svc.get(&pool, UserId::OWNER).await {
+    match svc.get(&pool, user.id).await {
         Ok(result) => HttpResponse::Ok().json(result),
         Err(e) => {
             tracing::error!("for-you failed: {e:#}");
@@ -57,16 +58,20 @@ mod tests {
     #[allow(clippy::future_not_send)] // actix test service is !Send
     async fn get_for_you(pool: SqlitePool) -> serde_json::Value {
         let svc = Arc::new(ForYouService::default());
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
                 .app_data(web::Data::new(svc))
-                .route("/api/for-you", web::get().to(super::get_for_you)),
+                .configure(crate::routes::configure),
         )
         .await;
         let resp = test::call_service(
             &app,
-            test::TestRequest::get().uri("/api/for-you").to_request(),
+            test::TestRequest::get()
+                .insert_header(auth.clone())
+                .uri("/api/for-you")
+                .to_request(),
         )
         .await;
         assert_eq!(resp.status(), 200);

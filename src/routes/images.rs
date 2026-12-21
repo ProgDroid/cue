@@ -38,7 +38,8 @@ impl Kind {
     }
 }
 
-const CACHE: (&str, &str) = ("Cache-Control", "public, max-age=86400");
+/// The same for everybody, but only for people who are signed in, so no shared cache.
+const CACHE: (&str, &str) = ("Cache-Control", "private, max-age=86400");
 
 /// Shared client for the Plex art proxy: explicit timeout (a hung Plex server
 /// must not pin an Actix worker) and redirects disabled (a redirect-following
@@ -227,6 +228,7 @@ mod tests {
     async fn poster_redirects_to_public_url() {
         let (pool, _dir, id) =
             pool_with_title(Some("https://cdn.movieofthenight.com/p.jpg"), None).await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
@@ -238,6 +240,7 @@ mod tests {
         )
         .await;
         let req = test::TestRequest::get()
+            .insert_header(auth.clone())
             .uri(&format!("/api/titles/{id}/poster"))
             .to_request();
         let resp = test::call_service(&app, req).await;
@@ -252,6 +255,7 @@ mod tests {
     async fn poster_rejects_disallowed_redirect_host() {
         // A stored URL pointing off the MOTN CDN must NOT become an open redirect.
         let (pool, _dir, id) = pool_with_title(Some("https://evil.example/p.jpg"), None).await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
@@ -263,6 +267,7 @@ mod tests {
         )
         .await;
         let req = test::TestRequest::get()
+            .insert_header(auth.clone())
             .uri(&format!("/api/titles/{id}/poster"))
             .to_request();
         let resp = test::call_service(&app, req).await;
@@ -273,6 +278,7 @@ mod tests {
     async fn poster_rejects_non_https_redirect() {
         let (pool, _dir, id) =
             pool_with_title(Some("http://cdn.movieofthenight.com/p.jpg"), None).await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
@@ -284,6 +290,7 @@ mod tests {
         )
         .await;
         let req = test::TestRequest::get()
+            .insert_header(auth.clone())
             .uri(&format!("/api/titles/{id}/poster"))
             .to_request();
         let resp = test::call_service(&app, req).await;
@@ -335,6 +342,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
@@ -346,6 +354,7 @@ mod tests {
         )
         .await;
         let req = test::TestRequest::get()
+            .insert_header(auth.clone())
             .uri(&format!("/api/titles/{id}/{kind}"))
             .to_request();
         let resp = test::call_service(&app, req).await;
@@ -379,6 +388,7 @@ mod tests {
     async fn missing_title_is_404() {
         // DB row absent (unknown id) -> 404
         let (pool, _dir, _id) = pool_with_title(None, None).await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
@@ -390,6 +400,7 @@ mod tests {
         )
         .await;
         let req = test::TestRequest::get()
+            .insert_header(auth.clone())
             .uri("/api/titles/999999/poster")
             .to_request();
         let resp = test::call_service(&app, req).await;
@@ -400,6 +411,7 @@ mod tests {
     async fn title_without_art_is_404() {
         // DB row present but both image columns NULL -> 404
         let (pool, _dir, id) = pool_with_title(None, None).await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
@@ -411,6 +423,7 @@ mod tests {
         )
         .await;
         let req = test::TestRequest::get()
+            .insert_header(auth.clone())
             .uri(&format!("/api/titles/{id}/poster"))
             .to_request();
         let resp = test::call_service(&app, req).await;

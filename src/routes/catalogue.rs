@@ -1,12 +1,12 @@
 use actix_web::{web, HttpResponse, Responder};
 use sqlx::SqlitePool;
 
+use crate::auth::CurrentUser;
 use crate::db::catalogue::{fetch_catalogue, fetch_title};
-use crate::db::users::UserId;
 use crate::routes::watch::WatchConfig;
 
-pub async fn get_catalogue(pool: web::Data<SqlitePool>) -> impl Responder {
-    match fetch_catalogue(pool.get_ref(), UserId::OWNER).await {
+pub async fn get_catalogue(user: CurrentUser, pool: web::Data<SqlitePool>) -> impl Responder {
+    match fetch_catalogue(pool.get_ref(), user.id).await {
         Ok(titles) => HttpResponse::Ok().json(titles),
         Err(e) => {
             tracing::error!("catalogue fetch failed: {e:#}");
@@ -16,12 +16,13 @@ pub async fn get_catalogue(pool: web::Data<SqlitePool>) -> impl Responder {
 }
 
 pub async fn get_title(
+    user: CurrentUser,
     pool: web::Data<SqlitePool>,
     path: web::Path<i64>,
     watch_cfg: Option<web::Data<WatchConfig>>,
 ) -> impl Responder {
     let id = path.into_inner();
-    match fetch_title(pool.get_ref(), UserId::OWNER, id).await {
+    match fetch_title(pool.get_ref(), user.id, id).await {
         Ok(Some(mut dto)) => {
             // The Plex redirect needs PLEX_WEB_URL; without it the button would 404.
             if watch_cfg.and_then(|c| c.plex_web_url.clone()).is_none() {
@@ -58,6 +59,7 @@ mod tests {
     #[actix_web::test]
     async fn title_detail_returns_full_record() {
         let (pool, _dir) = seeded_pool().await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
@@ -66,7 +68,10 @@ mod tests {
         .await;
 
         // id 1 exists in the seed
-        let req = test::TestRequest::get().uri("/api/titles/1").to_request();
+        let req = test::TestRequest::get()
+            .insert_header(auth.clone())
+            .uri("/api/titles/1")
+            .to_request();
         let body: Value = test::call_and_read_body_json(&app, req).await;
 
         assert_eq!(body["id"], 1);
@@ -78,6 +83,7 @@ mod tests {
     #[actix_web::test]
     async fn title_detail_carries_new_since() {
         let (pool, _dir) = seeded_pool().await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
@@ -85,7 +91,10 @@ mod tests {
         )
         .await;
 
-        let req = test::TestRequest::get().uri("/api/titles/1").to_request();
+        let req = test::TestRequest::get()
+            .insert_header(auth.clone())
+            .uri("/api/titles/1")
+            .to_request();
         let body: Value = test::call_and_read_body_json(&app, req).await;
         // The seed adds 28 recent rows (< 300), so none is a bulk insert and
         // every title must report a real unix timestamp, not null.
@@ -95,7 +104,10 @@ mod tests {
             body["newSince"]
         );
 
-        let req = test::TestRequest::get().uri("/api/catalogue").to_request();
+        let req = test::TestRequest::get()
+            .insert_header(auth.clone())
+            .uri("/api/catalogue")
+            .to_request();
         let list: Value = test::call_and_read_body_json(&app, req).await;
         for item in list.as_array().unwrap() {
             assert!(
@@ -109,6 +121,7 @@ mod tests {
     #[actix_web::test]
     async fn title_detail_unknown_id_is_404() {
         let (pool, _dir) = seeded_pool().await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
@@ -117,6 +130,7 @@ mod tests {
         .await;
 
         let req = test::TestRequest::get()
+            .insert_header(auth.clone())
             .uri("/api/titles/999999")
             .to_request();
         let resp = test::call_service(&app, req).await;
@@ -126,6 +140,7 @@ mod tests {
     #[actix_web::test]
     async fn catalogue_endpoint_returns_seed() {
         let (pool, _dir) = seeded_pool().await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
@@ -133,7 +148,10 @@ mod tests {
         )
         .await;
 
-        let req = test::TestRequest::get().uri("/api/catalogue").to_request();
+        let req = test::TestRequest::get()
+            .insert_header(auth.clone())
+            .uri("/api/catalogue")
+            .to_request();
         let body: Value = test::call_and_read_body_json(&app, req).await;
 
         let arr = body.as_array().unwrap();

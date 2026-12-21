@@ -3,20 +3,49 @@ pub mod catalogue;
 pub mod for_you;
 pub mod images;
 pub mod import;
+pub mod session;
 pub mod sync;
 pub mod user_data;
 pub mod watch;
 
+#[cfg(test)]
+mod accounts_tests;
+
+use actix_web::middleware::from_fn;
 use actix_web::{web, HttpResponse};
 
 async fn health() -> HttpResponse {
     HttpResponse::Ok().json(serde_json::json!({ "status": "ok" }))
 }
 
+/// Every `/api` route. The guard closes them all to anyone not signed in, except the few
+/// listed in `auth::guard`; add a new one to the table in
+/// `accounts_tests::every_route_needs_a_session`.
 pub fn configure(cfg: &mut web::ServiceConfig) {
     cfg.service(
         web::scope("/api")
+            .wrap(from_fn(crate::auth::guard))
+            // Not the app page, which is what an unknown address outside `/api` gets.
+            .default_service(web::to(HttpResponse::NotFound))
             .route("/health", web::get().to(health))
+            .service(
+                web::resource("/setup")
+                    .app_data(user_data::rating_json_config())
+                    .route(web::post().to(session::set_up)),
+            )
+            .service(
+                web::resource("/session")
+                    .app_data(user_data::rating_json_config())
+                    .route(web::get().to(session::show))
+                    .route(web::post().to(session::sign_in))
+                    .route(web::delete().to(session::sign_out)),
+            )
+            .route("/sessions", web::delete().to(session::sign_out_everywhere))
+            .service(
+                web::resource("/password")
+                    .app_data(user_data::rating_json_config())
+                    .route(web::put().to(session::change_password)),
+            )
             .route("/catalogue", web::get().to(catalogue::get_catalogue))
             .route("/titles/{id}", web::get().to(catalogue::get_title))
             .route("/for-you", web::get().to(for_you::get_for_you))

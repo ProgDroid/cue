@@ -1,5 +1,9 @@
 //! Signing in: password hashes, session tokens, the cookie, and slowing down guesses.
 
+mod guard;
+#[cfg(test)]
+pub mod testing;
+
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::{Mutex, PoisonError};
@@ -11,6 +15,8 @@ use argon2::password_hash::{Error as HashError, PasswordHasher as _, PasswordVer
 use argon2::Argon2;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Semaphore;
+
+pub use guard::{guard, is_https, refusal, Admin, CurrentUser};
 
 /// How long a device stays signed in after its last visit.
 pub const SESSION_SECS: i64 = 90 * 86_400;

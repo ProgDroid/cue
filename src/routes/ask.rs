@@ -108,25 +108,29 @@ mod tests {
     use crate::db::{init_pool, seed::seed_if_empty};
     use crate::routes;
 
-    async fn engine_no_models() -> (Arc<AskEngine>, tempfile::TempDir) {
+    async fn engine_no_models() -> (Arc<AskEngine>, sqlx::SqlitePool, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("test.db");
         let url = format!("sqlite:{}", db.to_string_lossy().replace('\\', "/"));
         let pool = init_pool(&url).await.unwrap();
         seed_if_empty(&pool).await.unwrap();
-        (Arc::new(AskEngine::new(pool, None, None, None)), dir)
+        let engine = AskEngine::new(pool.clone(), None, None, None);
+        (Arc::new(engine), pool, dir)
     }
 
     #[actix_web::test]
     async fn ask_without_keys_returns_503() {
-        let (engine, _dir) = engine_no_models().await;
+        let (engine, pool, _dir) = engine_no_models().await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
+                .app_data(web::Data::new(pool))
                 .app_data(web::Data::new(engine))
                 .configure(routes::configure),
         )
         .await;
         let req = test::TestRequest::post()
+            .insert_header(auth.clone())
             .uri("/api/ask")
             .set_json(serde_json::json!({ "query": "cozy" }))
             .to_request();
@@ -136,15 +140,18 @@ mod tests {
 
     #[actix_web::test]
     async fn refine_with_too_many_ids_is_400() {
-        let (engine, _dir) = engine_no_models().await;
+        let (engine, pool, _dir) = engine_no_models().await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
+                .app_data(web::Data::new(pool))
                 .app_data(web::Data::new(engine))
                 .configure(routes::configure),
         )
         .await;
         let ids: Vec<i64> = (0..=i64::try_from(MAX_IDS).unwrap()).collect();
         let req = test::TestRequest::post()
+            .insert_header(auth.clone())
             .uri("/api/ask/refine")
             .set_json(serde_json::json!({ "kind": "shorter", "ids": ids }))
             .to_request();
@@ -154,14 +161,17 @@ mod tests {
 
     #[actix_web::test]
     async fn refine_shorter_returns_ids_without_keys() {
-        let (engine, _dir) = engine_no_models().await;
+        let (engine, pool, _dir) = engine_no_models().await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
+                .app_data(web::Data::new(pool))
                 .app_data(web::Data::new(engine))
                 .configure(routes::configure),
         )
         .await;
         let req = test::TestRequest::post()
+            .insert_header(auth.clone())
             .uri("/api/ask/refine")
             .set_json(serde_json::json!({ "kind": "shorter", "ids": [1, 2, 3] }))
             .to_request();
@@ -173,14 +183,17 @@ mod tests {
 
     #[actix_web::test]
     async fn similar_returns_anchor_excluded_set() {
-        let (engine, _dir) = engine_no_models().await;
+        let (engine, pool, _dir) = engine_no_models().await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
+                .app_data(web::Data::new(pool))
                 .app_data(web::Data::new(engine))
                 .configure(routes::configure),
         )
         .await;
         let req = test::TestRequest::post()
+            .insert_header(auth.clone())
             .uri("/api/ask/similar")
             .set_json(serde_json::json!({ "anchorId": 1 }))
             .to_request();

@@ -6,6 +6,7 @@ use actix_web::{web, HttpResponse, Responder};
 use serde::Serialize;
 use sqlx::SqlitePool;
 
+use crate::auth::Admin;
 use crate::db::motn_meta::{self, MotnStatus};
 use crate::db::sync_runs::{self, CatalogueStats, SourceRun};
 use crate::sync::SyncRunner;
@@ -54,8 +55,9 @@ fn overall(sources: &[SourceRun]) -> Option<LastRun> {
     })
 }
 
-/// `POST /api/sync` — start a background sync (202) or report one running (409).
-pub async fn trigger(runner: web::Data<Arc<SyncRunner>>) -> impl Responder {
+/// `POST /api/sync` — start a background sync (202) or report one running (409). Admins
+/// only: it spends the month's Movie of the Night requests.
+pub async fn trigger(_: Admin, runner: web::Data<Arc<SyncRunner>>) -> impl Responder {
     if runner.try_start() {
         HttpResponse::Accepted().json(serde_json::json!({ "started": true }))
     } else {
@@ -126,14 +128,16 @@ mod tests {
         let (p, _dir) = pool().await;
         sync_runs::record(&p, "plex", "ok", 3, None).await.unwrap();
         let runner = SyncRunner::new(p.clone(), vec![], None, None, None, None);
+        let auth = crate::auth::testing::sign_in(&p, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(p.clone()))
                 .app_data(web::Data::new(runner))
-                .route("/api/sync/status", web::get().to(status)),
+                .configure(crate::routes::configure),
         )
         .await;
         let req = test::TestRequest::get()
+            .insert_header(auth.clone())
             .uri("/api/sync/status")
             .to_request();
         let body: serde_json::Value = test::call_and_read_body_json(&app, req).await;
@@ -169,15 +173,17 @@ mod tests {
             vec![]
         };
         let runner = SyncRunner::new(p.clone(), sources, None, None, None, None);
+        let auth = crate::auth::testing::sign_in(p, crate::db::users::UserId::OWNER).await;
         let mut app = App::new()
             .app_data(web::Data::new(p.clone()))
             .app_data(web::Data::new(runner))
-            .route("/api/sync/status", web::get().to(status));
+            .configure(crate::routes::configure);
         if let Some(c) = country {
             app = app.app_data(web::Data::new(MotnCountry(c.to_string())));
         }
         let app = test::init_service(app).await;
         let req = test::TestRequest::get()
+            .insert_header(auth.clone())
             .uri("/api/sync/status")
             .to_request();
         test::call_and_read_body_json(&app, req).await
@@ -257,13 +263,18 @@ mod tests {
     async fn trigger_starts_and_returns_202() {
         let (p, _dir) = pool().await;
         let runner = SyncRunner::new(p.clone(), vec![], None, None, None, None);
+        let auth = crate::auth::testing::sign_in(&p, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
+                .app_data(web::Data::new(p.clone()))
                 .app_data(web::Data::new(runner))
-                .route("/api/sync", web::post().to(trigger)),
+                .configure(crate::routes::configure),
         )
         .await;
-        let req = test::TestRequest::post().uri("/api/sync").to_request();
+        let req = test::TestRequest::post()
+            .insert_header(auth.clone())
+            .uri("/api/sync")
+            .to_request();
         let resp = test::call_service(&app, req).await;
         assert_eq!(resp.status().as_u16(), 202);
         let body: serde_json::Value = test::read_body_json(resp).await;

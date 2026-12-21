@@ -1,8 +1,8 @@
 use actix_web::{web, HttpResponse, Responder};
 use sqlx::SqlitePool;
 
+use crate::auth::CurrentUser;
 use crate::db::user_data;
-use crate::db::users::UserId;
 use crate::import::imdb_ratings;
 use crate::services::embeddings::{backfill_rated, Embedder};
 
@@ -11,6 +11,7 @@ use crate::services::embeddings::{backfill_rated, Embedder};
 /// Also embeds the rated titles that are not in the catalogue, so For you learns from
 /// them at once. If that fails (or no embedder is set) the next sync does it.
 pub async fn import_ratings(
+    user: CurrentUser,
     pool: web::Data<SqlitePool>,
     embedder: Option<web::Data<dyn Embedder>>,
     body: web::Bytes,
@@ -22,7 +23,7 @@ pub async fn import_ratings(
     if parsed.rows.is_empty() {
         return HttpResponse::BadRequest().json(serde_json::json!({ "error": "no_ratings_found" }));
     }
-    match user_data::import_ratings(pool.get_ref(), UserId::OWNER, &parsed.rows).await {
+    match user_data::import_ratings(pool.get_ref(), user.id, &parsed.rows).await {
         Ok(outcome) => {
             if let Some(embedder) = embedder {
                 match backfill_rated(pool.get_ref(), embedder.get_ref()).await {
@@ -73,6 +74,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
@@ -85,6 +87,7 @@ tt0111161,10,2019-03-14,The Shawshank Redemption\n\
 tt0137523,9,2020-01-02,Fight Club\n\
 tt0000002,11,2021-05-06,Bad High\n";
         let req = test::TestRequest::post()
+            .insert_header(auth.clone())
             .uri("/api/import/ratings")
             .insert_header(("content-type", "text/csv"))
             .set_payload(csv)
@@ -109,6 +112,7 @@ tt0000002,11,2021-05-06,Bad High\n";
     async fn import_embeds_rated_titles_outside_the_catalogue() {
         let (pool, _dir) = fresh_pool().await;
         let embedder: std::sync::Arc<dyn Embedder> = std::sync::Arc::new(OneEmbedder);
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool.clone()))
@@ -119,6 +123,7 @@ tt0000002,11,2021-05-06,Bad High\n";
         let csv = "Const,Your Rating,Title,Title Type,Year,Genres\n\
 tt0113277,9,Heat,Movie,1995,Crime\n";
         let req = test::TestRequest::post()
+            .insert_header(auth.clone())
             .uri("/api/import/ratings")
             .set_payload(csv)
             .to_request();
@@ -133,6 +138,7 @@ tt0113277,9,Heat,Movie,1995,Crime\n";
     #[actix_web::test]
     async fn empty_body_is_400_no_ratings_found() {
         let (pool, _dir) = fresh_pool().await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
@@ -140,6 +146,7 @@ tt0113277,9,Heat,Movie,1995,Crime\n";
         )
         .await;
         let req = test::TestRequest::post()
+            .insert_header(auth.clone())
             .uri("/api/import/ratings")
             .insert_header(("content-type", "text/csv"))
             .set_payload("")
@@ -153,6 +160,7 @@ tt0113277,9,Heat,Movie,1995,Crime\n";
     #[actix_web::test]
     async fn non_utf8_body_is_400_invalid_utf8() {
         let (pool, _dir) = fresh_pool().await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
@@ -160,6 +168,7 @@ tt0113277,9,Heat,Movie,1995,Crime\n";
         )
         .await;
         let req = test::TestRequest::post()
+            .insert_header(auth.clone())
             .uri("/api/import/ratings")
             .insert_header(("content-type", "text/csv"))
             .set_payload(vec![0xff, 0xfe, 0x00, 0x80])
@@ -175,6 +184,7 @@ tt0113277,9,Heat,Movie,1995,Crime\n";
         // > 256 KB (actix's default Bytes cap): only passes if the production
         // route's PayloadConfig is in effect.
         let (pool, _dir) = fresh_pool().await;
+        let auth = crate::auth::testing::sign_in(&pool, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool))
@@ -189,6 +199,7 @@ tt0113277,9,Heat,Movie,1995,Crime\n";
         });
         assert!(csv.len() > 256 * 1024);
         let req = test::TestRequest::post()
+            .insert_header(auth.clone())
             .uri("/api/import/ratings")
             .insert_header(("content-type", "text/csv"))
             .set_payload(csv)

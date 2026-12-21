@@ -146,6 +146,7 @@ async fn main() -> std::io::Result<()> {
         plex_web_url: cfg.plex_web_url.clone(),
     };
 
+    let throttles = web::Data::new(cue::routes::session::Throttles::default());
     let static_dir = cfg.static_dir.clone();
     let bind_addr = cfg.bind_addr.clone();
     tracing::info!("listening on {bind_addr}");
@@ -161,6 +162,7 @@ async fn main() -> std::io::Result<()> {
         // Leaves images alone; mostly for /api/catalogue (over 1 MB of JSON) and the JS.
         app.wrap(actix_web::middleware::Compress::default())
             .app_data(web::Data::new(pool.clone()))
+            .app_data(throttles.clone())
             .app_data(web::Data::new(engine.clone()))
             .app_data(web::Data::new(for_you.clone()))
             .app_data(web::Data::new(runner.clone()))

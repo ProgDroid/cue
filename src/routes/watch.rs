@@ -148,6 +148,7 @@ mod tests {
         .await
         .unwrap();
         app_meta::set(&p, "plex_machine_id", "MID").await.unwrap();
+        let auth = crate::auth::testing::sign_in(&p, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(p))
@@ -159,6 +160,7 @@ mod tests {
         .await;
 
         let req = test::TestRequest::get()
+            .insert_header(auth.clone())
             .uri(&format!("/api/titles/{id}/watch/plex"))
             .to_request();
         let resp = test::call_service(&app, req).await;
@@ -182,6 +184,7 @@ mod tests {
             .execute(&p)
             .await
             .unwrap();
+        let auth = crate::auth::testing::sign_in(&p, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(p))
@@ -191,6 +194,7 @@ mod tests {
         .await;
 
         let req = test::TestRequest::get()
+            .insert_header(auth.clone())
             .uri(&format!("/api/titles/{id}/watch/crunchyroll"))
             .to_request();
         let resp = test::call_service(&app, req).await;
@@ -210,6 +214,7 @@ mod tests {
         .fetch_one(&p)
         .await
         .unwrap();
+        let auth = crate::auth::testing::sign_in(&p, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(p))
@@ -221,6 +226,7 @@ mod tests {
         let r404 = test::call_service(
             &app,
             test::TestRequest::get()
+                .insert_header(auth.clone())
                 .uri(&format!("/api/titles/{id}/watch/plex"))
                 .to_request(),
         )
@@ -230,6 +236,7 @@ mod tests {
         let r400 = test::call_service(
             &app,
             test::TestRequest::get()
+                .insert_header(auth.clone())
                 .uri(&format!("/api/titles/{id}/watch/netflix"))
                 .to_request(),
         )
@@ -251,6 +258,7 @@ mod tests {
             .execute(&p)
             .await
             .unwrap();
+        let auth = crate::auth::testing::sign_in(&p, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(p))
@@ -261,6 +269,7 @@ mod tests {
         let resp = test::call_service(
             &app,
             test::TestRequest::get()
+                .insert_header(auth.clone())
                 .uri(&format!("/api/titles/{id}/watch/disney"))
                 .to_request(),
         )
@@ -283,6 +292,7 @@ mod tests {
             .await
             .unwrap();
         app_meta::set(&p, "plex_machine_id", "MID").await.unwrap();
+        let auth = crate::auth::testing::sign_in(&p, crate::db::users::UserId::OWNER).await;
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(p))
@@ -293,6 +303,7 @@ mod tests {
         )
         .await;
         let req = test::TestRequest::get()
+            .insert_header(auth.clone())
             .uri(&format!("/api/titles/{id}"))
             .to_request();
         test::call_and_read_body_json(&app, req).await
