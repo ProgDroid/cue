@@ -152,8 +152,8 @@ mod tests {
         fn services(&self) -> &'static [crate::models::Service] {
             &[]
         }
-        async fn fetch(&self) -> anyhow::Result<Vec<crate::sync::FetchedTitle>> {
-            Ok(vec![])
+        async fn fetch(&self) -> anyhow::Result<crate::sync::Fetched> {
+            Ok(crate::sync::Fetched::default())
         }
     }
 

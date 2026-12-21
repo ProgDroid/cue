@@ -80,6 +80,24 @@ pub struct FetchedTitle {
     pub backdrop: Option<ImageRef>,
 }
 
+/// What one fetch of a source returned.
+#[derive(Debug, Clone, Default)]
+pub struct Fetched {
+    pub titles: Vec<FetchedTitle>,
+    /// What the user has played. `None` means this source does not know, which leaves
+    /// the stored plays alone; `Some` replaces them.
+    pub plays: Option<Vec<WatchRecord>>,
+}
+
+impl From<Vec<FetchedTitle>> for Fetched {
+    fn from(titles: Vec<FetchedTitle>) -> Self {
+        Self {
+            titles,
+            plays: None,
+        }
+    }
+}
+
 /// An external catalogue client. A *client* is the unit of fetching and failure;
 /// the *services* it owns are the unit of membership reconciliation.
 #[allow(clippy::double_must_use)] // async_trait expansion marks the boxed future #[must_use]
@@ -90,20 +108,11 @@ pub trait CatalogueSource: Send + Sync {
     /// The `title_services` membership(s) this client owns
     /// (Plex → `[Plex]`; MOTN → `[Disney, Crunchyroll]`).
     fn services(&self) -> &'static [Service];
-    /// Fetch the client's current catalogue.
+    /// Fetch the client's current catalogue, and the plays if it knows them.
     ///
     /// # Errors
     /// Returns an error if the upstream request fails or a body cannot be parsed.
-    async fn fetch(&self) -> anyhow::Result<Vec<FetchedTitle>>;
-
-    /// What the user has played. The default `None` means this source does not know,
-    /// which leaves the stored plays alone; `Some` replaces them.
-    ///
-    /// # Errors
-    /// Returns an error if the upstream request fails or a body cannot be parsed.
-    async fn fetch_plays(&self) -> anyhow::Result<Option<Vec<WatchRecord>>> {
-        Ok(None)
-    }
+    async fn fetch(&self) -> anyhow::Result<Fetched>;
 
     /// Note the episodes that arrived since the last call; returns how many.
     ///
@@ -123,6 +132,9 @@ pub trait CatalogueSource: Send + Sync {
     }
 }
 
+/// A source whose fetch succeeded, with the plays it returned.
+type Answered<'a> = (&'a Arc<dyn CatalogueSource>, Option<Vec<WatchRecord>>);
+
 /// Run one full sync: fetch every source, merge, reconcile each successfully
 /// fetched service, prune orphans, embed new titles, and record `sync_runs`.
 ///
@@ -138,16 +150,16 @@ pub async fn run_sync(
 ) -> anyhow::Result<()> {
     let mut fetched: Vec<FetchedTitle> = Vec::new();
     let mut ok_services: Vec<Service> = Vec::new();
-    let mut ok_sources: Vec<&Arc<dyn CatalogueSource>> = Vec::new();
+    let mut ok_sources: Vec<Answered> = Vec::new();
     let mut failures: Vec<(Service, String)> = Vec::new();
 
     for src in sources {
         match src.fetch().await {
-            Ok(mut rows) => {
-                tracing::info!("sync source {} fetched {} rows", src.name(), rows.len());
-                fetched.append(&mut rows);
+            Ok(Fetched { titles, plays }) => {
+                tracing::info!("sync source {} fetched {} rows", src.name(), titles.len());
+                fetched.extend(titles);
                 ok_services.extend_from_slice(src.services());
-                ok_sources.push(src);
+                ok_sources.push((src, plays));
             }
             Err(e) => {
                 tracing::error!("sync source {} failed: {e:#}", src.name());
@@ -211,7 +223,7 @@ pub async fn run_sync(
     // Persist server-global metadata (e.g. Plex machineIdentifier) from each
     // successful source. Non-fatal: a failure logs and leaves the prior value,
     // so a stale-but-present machine id still builds working links.
-    for src in &ok_sources {
+    for (src, _) in &ok_sources {
         match src.server_meta().await {
             Ok(pairs) => {
                 for (k, v) in pairs {
@@ -246,17 +258,13 @@ pub async fn run_sync(
 ///
 /// Secondary enrichment: an error is logged, never fatal. A source that failed, or that
 /// does not know plays (MOTN), replaces nothing, so an outage cannot wipe Plex's rows.
-async fn sync_watch_data(pool: &SqlitePool, sources: &[&Arc<dyn CatalogueSource>]) {
-    for src in sources {
-        match src.fetch_plays().await {
-            Ok(Some(records)) => {
-                match watch_state::replace_plex(pool, &records, now_unix()).await {
-                    Ok(n) => tracing::info!("sync: {n} titles played on {}", src.name()),
-                    Err(e) => tracing::error!("storing plays from {} failed: {e:#}", src.name()),
-                }
+async fn sync_watch_data(pool: &SqlitePool, sources: &[Answered<'_>]) {
+    for (src, plays) in sources {
+        if let Some(records) = plays {
+            match watch_state::replace_plex(pool, records, now_unix()).await {
+                Ok(n) => tracing::info!("sync: {n} titles played on {}", src.name()),
+                Err(e) => tracing::error!("storing plays from {} failed: {e:#}", src.name()),
             }
-            Ok(None) => {}
-            Err(e) => tracing::error!("reading plays from {} failed: {e:#}", src.name()),
         }
         match src.sync_episodes().await {
             Ok(0) => {}
@@ -398,9 +406,9 @@ mod orchestrator_tests {
             // leak a 'static slice for the test
             Box::leak(self.services.clone().into_boxed_slice())
         }
-        async fn fetch(&self) -> anyhow::Result<Vec<FetchedTitle>> {
+        async fn fetch(&self) -> anyhow::Result<Fetched> {
             match &self.result {
-                Ok(v) => Ok(v.clone()),
+                Ok(v) => Ok(v.clone().into()),
                 Err(e) => Err(anyhow::anyhow!("{e}")),
             }
         }
@@ -526,14 +534,14 @@ mod orchestrator_tests {
         fn services(&self) -> &'static [Service] {
             Box::leak(self.services.clone().into_boxed_slice())
         }
-        async fn fetch(&self) -> anyhow::Result<Vec<FetchedTitle>> {
+        async fn fetch(&self) -> anyhow::Result<Fetched> {
             match &self.fetch {
-                Ok(v) => Ok(v.clone()),
+                Ok(v) => Ok(Fetched {
+                    titles: v.clone(),
+                    plays: self.plays.clone(),
+                }),
                 Err(e) => Err(anyhow::anyhow!("{e}")),
             }
-        }
-        async fn fetch_plays(&self) -> anyhow::Result<Option<Vec<WatchRecord>>> {
-            Ok(self.plays.clone())
         }
         async fn sync_episodes(&self) -> anyhow::Result<usize> {
             self.episode_checks.fetch_add(1, Ordering::SeqCst);
@@ -662,8 +670,8 @@ mod orchestrator_tests {
         fn services(&self) -> &'static [Service] {
             Box::leak(self.services.clone().into_boxed_slice())
         }
-        async fn fetch(&self) -> anyhow::Result<Vec<FetchedTitle>> {
-            Ok(self.titles.clone())
+        async fn fetch(&self) -> anyhow::Result<Fetched> {
+            Ok(self.titles.clone().into())
         }
         async fn server_meta(&self) -> anyhow::Result<Vec<(String, String)>> {
             match &self.meta {
@@ -771,11 +779,11 @@ mod orchestrator_tests {
             fn services(&self) -> &'static [Service] {
                 &[Service::Plex]
             }
-            async fn fetch(&self) -> anyhow::Result<Vec<FetchedTitle>> {
+            async fn fetch(&self) -> anyhow::Result<Fetched> {
                 while !self.gate.load(Ordering::Acquire) {
                     tokio::task::yield_now().await;
                 }
-                Ok(Vec::new())
+                Ok(Fetched::default())
             }
         }
 

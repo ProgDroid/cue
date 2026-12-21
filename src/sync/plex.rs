@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 
 use crate::models::{Service, TitleKind};
-use crate::sync::{CatalogueSource, FetchedTitle, ImageRef, WatchRecord};
+use crate::sync::{CatalogueSource, Fetched, FetchedTitle, ImageRef, WatchRecord};
 
 #[derive(Deserialize)]
 struct Container {
@@ -216,24 +216,6 @@ impl PlexClient {
             .text()
             .await?)
     }
-
-    /// Walk every movie/show library section, applying `parse` to each section's
-    /// `/all` body and flattening the results. Shared by `fetch` (titles) and
-    /// `fetch_plays` (watch records) — only the per-body parser differs.
-    async fn for_each_section<T>(
-        &self,
-        parse: impl Fn(&str) -> anyhow::Result<Vec<T>>,
-    ) -> anyhow::Result<Vec<T>> {
-        let sections: Sections = serde_json::from_str(&self.get_json("/library/sections").await?)?;
-        let mut out = Vec::new();
-        for dir in sections.media_container.directory {
-            if dir.kind == "movie" || dir.kind == "show" {
-                let body = self.get_json(&section_all_path(&dir.key)).await?;
-                out.extend(parse(&body)?);
-            }
-        }
-        Ok(out)
-    }
 }
 
 #[derive(Deserialize)]
@@ -262,12 +244,22 @@ impl CatalogueSource for PlexClient {
         &[Service::Plex]
     }
 
-    async fn fetch(&self) -> anyhow::Result<Vec<FetchedTitle>> {
-        self.for_each_section(parse_section).await
-    }
-
-    async fn fetch_plays(&self) -> anyhow::Result<Option<Vec<WatchRecord>>> {
-        self.for_each_section(parse_plays).await.map(Some)
+    /// Read each film and show library once; its listing holds the titles and the plays.
+    async fn fetch(&self) -> anyhow::Result<Fetched> {
+        let sections: Sections = serde_json::from_str(&self.get_json("/library/sections").await?)?;
+        let mut titles = Vec::new();
+        let mut plays = Vec::new();
+        for dir in sections.media_container.directory {
+            if dir.kind == "movie" || dir.kind == "show" {
+                let body = self.get_json(&section_all_path(&dir.key)).await?;
+                titles.extend(parse_section(&body)?);
+                plays.extend(parse_plays(&body)?);
+            }
+        }
+        Ok(Fetched {
+            titles,
+            plays: Some(plays),
+        })
     }
 
     async fn server_meta(&self) -> anyhow::Result<Vec<(String, String)>> {
@@ -447,5 +439,99 @@ mod tests {
         ]
         .map(|(k, p, e, at, f)| (k.to_string(), p, e, at, f));
         assert_eq!(got, want);
+    }
+}
+
+#[cfg(test)]
+mod request_tests {
+    use std::sync::{Arc, Mutex};
+
+    use actix_web::{web, App, HttpRequest, HttpResponse, HttpServer};
+
+    use super::*;
+    use crate::sync::run_sync;
+
+    const SECTIONS: &str = r#"{"MediaContainer":{"Directory":[
+        {"key":"1","type":"movie"},{"key":"2","type":"show"},{"key":"3","type":"artist"}]}}"#;
+    const FILMS: &str = r#"{"MediaContainer":{"Metadata":[
+        {"type":"movie","title":"Film","year":2020,"viewCount":1,"lastViewedAt":1600000000,
+         "Guid":[{"id":"imdb://tt1"}]}]}}"#;
+    const SHOWS: &str = r#"{"MediaContainer":{"Metadata":[
+        {"type":"show","title":"Show","year":2021,"leafCount":10,"viewedLeafCount":1,
+         "lastViewedAt":1700000000,"Guid":[{"id":"imdb://tt2"}]}]}}"#;
+
+    /// A Plex server with a film and a show library, noting each request it gets.
+    fn fake_plex() -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = web::Data::new(Arc::clone(&seen));
+        let server = HttpServer::new(move || {
+            App::new().app_data(log.clone()).default_service(web::to(
+                |req: HttpRequest, log: web::Data<Arc<Mutex<Vec<String>>>>| async move {
+                    log.lock().unwrap().push(req.uri().to_string());
+                    HttpResponse::Ok().body(match req.path() {
+                        "/library/sections" => SECTIONS,
+                        "/library/sections/1/all" => FILMS,
+                        "/library/sections/2/all" => SHOWS,
+                        _ => r#"{"MediaContainer":{"machineIdentifier":"m"}}"#,
+                    })
+                },
+            ))
+        })
+        .workers(1)
+        .disable_signals()
+        .shutdown_timeout(0)
+        .listen(listener)
+        .unwrap()
+        .run();
+        actix_web::rt::spawn(server);
+        (url, seen)
+    }
+
+    #[actix_web::test]
+    async fn a_sync_reads_each_library_once_and_stores_titles_and_plays() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("t.db");
+        let db_url = format!("sqlite:{}", db.to_string_lossy().replace('\\', "/"));
+        let pool = crate::db::init_pool(&db_url).await.unwrap();
+        let (url, seen) = fake_plex();
+        let mut plex = PlexClient::new(url, "token".into());
+        plex.client = crate::http::builder(crate::http::SYNC_TIMEOUT)
+            .no_proxy()
+            .build()
+            .unwrap();
+
+        run_sync(&pool, &[Arc::new(plex) as Arc<dyn CatalogueSource>], None)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                "/library/sections",
+                "/library/sections/1/all?includeGuids=1",
+                "/library/sections/2/all?includeGuids=1",
+                "/identity",
+            ]
+        );
+        let titles: Vec<String> = sqlx::query_scalar("SELECT imdb_id FROM titles ORDER BY imdb_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(titles, ["tt1", "tt2"]);
+        let plays: Vec<(String, String)> = sqlx::query_as(
+            "SELECT imdb_id, status FROM watch_state WHERE source = 'plex' ORDER BY imdb_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            plays,
+            [
+                ("tt1".to_string(), "watched".to_string()),
+                ("tt2".to_string(), "in_progress".to_string())
+            ]
+        );
     }
 }

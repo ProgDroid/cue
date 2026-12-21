@@ -9,7 +9,7 @@ use sqlx::SqlitePool;
 use crate::db::motn_cache::CachedTitle;
 use crate::db::{app_meta, motn_cache, motn_meta, sync_runs, watch_state};
 use crate::models::{Service, TitleKind};
-use crate::sync::{CatalogueSource, FetchedTitle, ImageRef};
+use crate::sync::{CatalogueSource, Fetched, FetchedTitle, ImageRef};
 
 const MOTN_BASE: &str = "https://api.movieofthenight.com/v4";
 
@@ -905,10 +905,10 @@ impl CatalogueSource for MotnClient {
         result.map(|()| progress.found)
     }
 
-    /// Seed or delta, then return the whole cache. Never `Ok(vec![])` from
+    /// Seed or delta, then return the whole cache. Never `Ok` without titles from
     /// catalog resolution or a zero-show seed: those are errors, so `run_sync`
     /// scopes the failure instead of reconciling the services to nothing.
-    async fn fetch(&self) -> anyhow::Result<Vec<FetchedTitle>> {
+    async fn fetch(&self) -> anyhow::Result<Fetched> {
         match decide_mode(&self.pool).await? {
             SyncMode::Seed => {
                 let now = motn_meta::now_unix();
@@ -964,11 +964,11 @@ impl CatalogueSource for MotnClient {
                     anyhow::bail!("MOTN delta emptied the cache");
                 }
                 app_meta::set(&self.pool, motn_meta::LAST_MODE, "delta").await?;
-                return Ok(all);
+                return Ok(all.into());
             }
         }
 
-        motn_cache::load_all(&self.pool).await
+        Ok(motn_cache::load_all(&self.pool).await?.into())
     }
 }
 
@@ -1651,7 +1651,7 @@ mod fetch_tests {
     async fn every_request_is_counted() {
         let (_dir, pool) = test_pool().await;
         let (base, hits) = fake_motn(standard).await;
-        let titles = client(&pool, "gb", base).fetch().await.unwrap();
+        let titles = client(&pool, "gb", base).fetch().await.unwrap().titles;
         assert_eq!(titles.len(), 2);
         let n = hits.load(Ordering::SeqCst);
         assert_eq!(n, 3, "countries + 2 seed pages");
@@ -1763,7 +1763,7 @@ mod fetch_tests {
             .await
             .unwrap();
         let (base, hits) = fake_motn(handler).await;
-        let titles = client(&pool, "gb", base).fetch().await.unwrap();
+        let titles = client(&pool, "gb", base).fetch().await.unwrap().titles;
         assert_eq!(titles.len(), 1, "delta ran over the cached catalogue");
         assert_eq!(hits.load(Ordering::SeqCst), 3);
     }
