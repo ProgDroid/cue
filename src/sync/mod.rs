@@ -7,7 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use sqlx::SqlitePool;
 
-use crate::db::connections::{self, Connection, PlexRead};
+use crate::db::connections::{self, Connection, PlexRead, Problem};
 use crate::db::motn_meta::now_unix;
 use crate::db::sync_runs;
 use crate::models::{Service, TitleKind};
@@ -117,6 +117,10 @@ pub trait CatalogueSource: Send + Sync {
     /// The `title_services` membership(s) this client owns
     /// (Plex → `[Plex]`; MOTN → `[Disney, Crunchyroll]`).
     fn services(&self) -> &'static [Service];
+    /// Hash of the token this client uses, if whose plays it returns depends on that.
+    fn token_hash(&self) -> Option<String> {
+        None
+    }
     /// Fetch the client's current catalogue, and the plays if it knows them.
     ///
     /// # Errors
@@ -162,7 +166,13 @@ pub async fn run_sync(
     let mut ok_sources: Vec<Answered> = Vec::new();
     let mut failures: Vec<(Service, String)> = Vec::new();
     // Before the reading starts, so that a change made meanwhile wins.
-    let main = connections::main_person(pool).await?;
+    let token = sources.iter().find_map(|s| s.token_hash());
+    let main = connections::main_person(pool, token.as_deref())
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!("who has the main Plex profile could not be read: {e:#}");
+            None
+        });
 
     for src in sources {
         match src.fetch().await {
@@ -178,8 +188,7 @@ pub async fn run_sync(
                     failures.push((*s, format!("{e:#}")));
                 }
                 if let (Some(main), true) = (&main, src.services().contains(&Service::Plex)) {
-                    let problem = owner_problem(&e);
-                    connections::note_failure(pool, main, problem, now_unix()).await?;
+                    note_failure(pool, main, owner_problem(&e)).await;
                 }
             }
         }
@@ -278,10 +287,17 @@ pub async fn run_sync(
 async fn sync_watch_data(pool: &SqlitePool, sources: &[Answered<'_>], main: Option<&Connection>) {
     for (src, plays) in sources {
         if let (Some(read), Some(main)) = (plays, main) {
-            match connections::refresh_plex(pool, main, read, now_unix()).await {
-                Ok(Some(n)) => tracing::info!("sync: {n} titles played on {}", src.name()),
-                Ok(None) => tracing::info!("sync: the main profile changed meanwhile"),
-                Err(e) => tracing::error!("storing plays from {} failed: {e:#}", src.name()),
+            if read.libraries.is_empty() {
+                note_failure(pool, main, Problem::NoLibraries).await;
+            } else {
+                match connections::refresh_plex(pool, main, read, now_unix()).await {
+                    Ok(Some(n)) => tracing::info!("sync: {n} titles played on {}", src.name()),
+                    Ok(None) => tracing::info!("sync: the main profile changed meanwhile"),
+                    Err(e) => {
+                        tracing::error!("storing plays from {} failed: {e:#}", src.name());
+                        note_failure(pool, main, Problem::NotStored).await;
+                    }
+                }
             }
         }
         match src.sync_episodes().await {
@@ -289,6 +305,15 @@ async fn sync_watch_data(pool: &SqlitePool, sources: &[Answered<'_>], main: Opti
             Ok(n) => tracing::info!("sync: {n} episode arrivals from {}", src.name()),
             Err(e) => tracing::error!("episode check on {} failed: {e:#}", src.name()),
         }
+    }
+}
+
+/// Note on `c` why a read of it brought nothing. Never fatal: at worst it is only logged.
+async fn note_failure(pool: &SqlitePool, c: &Connection, problem: Problem) {
+    let (who, source) = (c.user.0, c.source.as_str());
+    tracing::warn!("account {who}: {source}: {}", problem.code());
+    if let Err(e) = connections::note_failure(pool, c, problem, now_unix()).await {
+        tracing::error!("noting a failure for account {who} failed: {e:#}");
     }
 }
 
@@ -652,7 +677,7 @@ mod orchestrator_tests {
                 episode_checks: AtomicUsize::new(0),
             }) as Arc<dyn CatalogueSource>;
             run_sync(&p, &[down], None).await.unwrap();
-            let main = connections::main_person(&p).await.unwrap().unwrap();
+            let main = connections::main_person(&p, None).await.unwrap().unwrap();
             assert_eq!(main.error.as_deref(), noted, "{name}");
         }
     }

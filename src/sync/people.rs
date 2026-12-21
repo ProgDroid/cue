@@ -12,10 +12,11 @@ use sqlx::SqlitePool;
 
 use super::anilist::load_map;
 use super::anilist_ratings::{unexpected, AniList};
+use super::note_failure;
 use super::plex_home::{PlexHome, Profile};
 use crate::auth::token_hash;
 use crate::db::connections::{
-    self, ConnectError, Connection, ListRead, PlexRead, Problem, Source, TokenOwner,
+    self, ConnectError, Connection, ListRead, PlexRead, Problem, Source, LOST,
 };
 use crate::db::motn_meta::now_unix;
 use crate::db::users::UserId;
@@ -34,6 +35,8 @@ pub enum Refused {
     Taken,
     #[error("there is no such account")]
     NoSuchUser,
+    #[error("the connection was changed meanwhile")]
+    Changed,
     #[error("there is nothing to read again")]
     NotConnected,
     #[error("Plex is not set up on this server")]
@@ -53,6 +56,7 @@ impl From<ConnectError> for Refused {
         match e {
             ConnectError::Taken => Self::Taken,
             ConnectError::NoSuchUser => Self::NoSuchUser,
+            ConnectError::Changed => Self::Changed,
             ConnectError::Db(e) => Self::Db(e),
         }
     }
@@ -150,26 +154,25 @@ impl People {
     pub async fn check_token(&self) -> Result<(), Refused> {
         let plex = self.plex.as_ref().ok_or(Refused::NotSetUp)?;
         let hash = token_hash(plex.token());
-        let before = connections::token_owner(&self.pool).await?;
-        let new = match &before {
-            TokenOwner::Known { hash: h, .. } | TokenOwner::Unsure { hash: h } => *h != hash,
-            TokenOwner::NeverAsked => false,
-        };
-        if !new && matches!(before, TokenOwner::Known { .. }) {
+        let known = connections::token_owner(&self.pool).await?;
+        // A replaced token needs no note: its hash is not the known one, and until it is,
+        // `main_person` is nobody.
+        let same = known.as_ref().is_none_or(|k| k.hash == hash);
+        let id = known.as_ref().and_then(|k| k.id.as_deref());
+        if same && id.is_some() {
             return Ok(());
         }
-        match plex.token_owner().await {
-            Ok(owner) => {
-                connections::set_token_owner(&self.pool, &hash, &owner.id, &owner.name).await?;
-                Ok(())
-            }
-            Err(p) => {
-                if new {
-                    connections::doubt_token_owner(&self.pool).await?;
-                }
-                Err(p.into())
-            }
+        if known.is_none() {
+            connections::assume_token(&self.pool, &hash).await?;
         }
+        let owner = plex.token_owner().await?;
+        if !same && id != Some(owner.id.as_str()) {
+            // plex.tv knows this token, but an open server might not, and answer as its owner.
+            plex.refuses_strangers().await?;
+        }
+        let owner = (owner.id.as_str(), owner.name.as_str());
+        connections::set_token_owner(&self.pool, &hash, owner, same).await?;
+        Ok(())
     }
 
     /// The Plex profiles there are to choose from, and who has each.
@@ -218,37 +221,44 @@ impl People {
         profile: Option<&str>,
     ) -> Result<Played, Refused> {
         // Only the reading is limited: once it is being stored, it is stored.
-        let (profile, read) = self.within_patience(self.read_for(user, profile)).await?;
+        let (before, profile, read) = self.within_patience(self.read_for(user, profile)).await?;
         let to = (profile.id.as_str(), profile.name.as_str());
-        connections::connect_plex(&self.pool, user, to, &read, now_unix()).await?;
+        connections::connect_plex(&self.pool, user, before.as_deref(), to, &read, now_unix())
+            .await?;
         tracing::info!("account {} is connected to a Plex profile", user.0);
         Ok(Played::of(&read))
     }
 
+    /// Read a profile for `user`, and say which one they had when the reading began.
     async fn read_for(
         &self,
         user: UserId,
         profile: Option<&str>,
-    ) -> Result<(Profile, PlexRead), Refused> {
+    ) -> Result<(Option<String>, Profile, PlexRead), Refused> {
         let plex = self.plex.as_ref().ok_or(Refused::NotSetUp)?;
         // First of all: until then account 1's profile has no id, and reading it again
         // would look like changing it and remove what cannot be read back.
         self.check_token().await?;
-        let id = if let Some(id) = profile {
-            id.to_string()
-        } else {
-            let link = connections::of(&self.pool, user, Source::Plex).await?;
-            link.ok_or(Refused::NotConnected)?.account
+        let before = connections::of(&self.pool, user, Source::Plex).await?;
+        let before = before.map(|c| c.account);
+        let id = match (profile, &before) {
+            (Some(id), _) => id.to_string(),
+            (None, Some(id)) if id == LOST => return Err(Problem::ProfileLost.into()),
+            (None, Some(id)) => id.clone(),
+            (None, None) => return Err(Refused::NotConnected),
         };
         let mut all = plex.profiles().await?;
         let at = all.iter().position(|p| p.id == id);
         let profile = all.swap_remove(at.ok_or(Problem::ProfileGone)?);
         let read = if profile.main {
+            if before.as_deref() != Some(profile.id.as_str()) {
+                plex.refuses_strangers().await?;
+            }
             plex.read_main().await?
         } else {
             plex.read(&id, None).await?
         };
-        Ok((profile, read))
+        Ok((before, profile, read))
     }
 
     /// Feed `user` from the `AniList` list of `name`, starting now. An empty list is
@@ -257,13 +267,16 @@ impl People {
     /// # Errors
     /// Why nothing has changed.
     pub async fn connect_anilist(&self, user: UserId, name: &str) -> Result<Listed, Refused> {
+        let before = connections::of(&self.pool, user, Source::Anilist).await?;
+        let before = before.map(|c| c.account);
         let read = self
             .within_patience(async {
                 let map = self.anime_ids().await?;
                 Ok(self.anilist.read(name, &map).await?)
             })
             .await?;
-        connections::connect_anilist(&self.pool, user, name, &read, now_unix()).await?;
+        let before = before.as_deref();
+        connections::connect_anilist(&self.pool, user, before, name, &read, now_unix()).await?;
         tracing::info!("account {} is connected to an AniList list", user.0);
         if let Some(embedder) = self.embedder.clone() {
             // For you learns from titles outside the catalogue once they are embedded.
@@ -315,7 +328,12 @@ impl People {
         if let Some(plex) = &self.plex {
             for c in links.iter().filter(is(Source::Plex)) {
                 if Some(c.user) != main {
-                    let read = plex.read(&c.account, c.libraries.as_deref()).await;
+                    let read = match c.account.as_str() {
+                        LOST => Err(Problem::ProfileLost),
+                        // The main profile, and the token has just been replaced.
+                        "" => Err(self.token_problem().await),
+                        id => plex.read(id, c.libraries.as_deref()).await,
+                    };
                     let stored = match read {
                         Ok(read) => {
                             Ok(connections::refresh_plex(&self.pool, c, &read, now_unix()).await)
@@ -345,7 +363,17 @@ impl People {
 
     async fn links(&self) -> anyhow::Result<(Vec<Connection>, Option<Connection>)> {
         let links = connections::all(&self.pool).await?;
-        Ok((links, connections::main_person(&self.pool).await?))
+        let hash = self.plex.as_ref().map(|p| token_hash(p.token()));
+        let main = connections::main_person(&self.pool, hash.as_deref()).await?;
+        Ok((links, main))
+    }
+
+    /// Why it is not known whose the server's token is.
+    async fn token_problem(&self) -> Problem {
+        match self.check_token().await {
+            Err(Refused::Problem(p)) => p,
+            _ => Problem::PlexTv,
+        }
     }
 
     async fn refresh_list(
@@ -370,13 +398,11 @@ impl People {
         match stored {
             Ok(Ok(Some(n))) => tracing::info!("account {who}: {source}: {n} titles"),
             Ok(Ok(None)) => tracing::info!("account {who}: {source}: changed meanwhile"),
-            Ok(Err(e)) => tracing::error!("account {who}: {source}: storing failed: {e:#}"),
-            Err(p) => {
-                tracing::warn!("account {who}: {source}: {}", p.code());
-                if let Err(e) = connections::note_failure(&self.pool, c, p, now_unix()).await {
-                    tracing::error!("noting a failure for account {who} failed: {e:#}");
-                }
+            Ok(Err(e)) => {
+                tracing::error!("account {who}: {source}: storing failed: {e:#}");
+                note_failure(&self.pool, c, Problem::NotStored).await;
             }
+            Err(p) => note_failure(&self.pool, c, p).await,
         }
     }
 

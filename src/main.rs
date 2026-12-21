@@ -133,6 +133,15 @@ async fn main() -> std::io::Result<()> {
     people
         .move_anilist_name(cfg.anilist_username.as_deref())
         .await;
+    if people.has_plex() {
+        // From the first start on, so that a token replaced later is noticed.
+        let people = Arc::clone(&people);
+        tokio::spawn(async move {
+            if let Err(e) = people.check_token().await {
+                tracing::warn!("whose the server's Plex token is could not be checked: {e}");
+            }
+        });
+    }
     let runner = cue::sync::SyncRunner::new(
         pool.clone(),
         sources,

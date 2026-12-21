@@ -15,8 +15,8 @@ pub struct Config {
     pub plex_web_url: Option<String>,
     pub region: Option<String>,
     pub sync_cron: Option<String>,
-    /// `AniList` user whose own scores are synced; the list must be readable without
-    /// a login.
+    /// Given to account 1 once, from the time before people could enter their own name in
+    /// Settings; ignored after that.
     pub anilist_username: Option<String>,
 }
 

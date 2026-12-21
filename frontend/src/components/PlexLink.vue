@@ -38,9 +38,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { connectPlex, disconnectPlex, getProfiles, type Profile } from '@/api/connections'
-import { explain } from '@/api/http'
+import { ApiError, explain } from '@/api/http'
 import type { Person } from '@/api/users'
 import { count, lastRead, removes } from '@/wording'
 
@@ -55,6 +55,9 @@ const chosen = ref('')
 const busy = ref('')
 const done = ref('')
 const error = ref('')
+
+// A night that failed since: what came in before is old news.
+watch(() => link.value?.error, (problem) => { if (problem) done.value = '' })
 
 /** Why a profile cannot be picked, as it stands after its name. */
 function obstacle(p: Profile): string {
@@ -74,6 +77,10 @@ async function attempt(what: string, work: () => Promise<string>): Promise<void>
     done.value = await work()
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Something went wrong.'
+    if (e instanceof ApiError && e.code === 'changed_meanwhile') {
+      profiles.value = null
+      emit('changed')
+    }
   }
   busy.value = ''
 }

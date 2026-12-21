@@ -288,6 +288,9 @@ impl CatalogueSource for PlexClient {
     fn name(&self) -> &'static str {
         "plex"
     }
+    fn token_hash(&self) -> Option<String> {
+        Some(crate::auth::token_hash(&self.token))
+    }
     fn services(&self) -> &'static [Service] {
         &[Service::Plex]
     }

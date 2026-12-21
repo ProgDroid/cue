@@ -33,6 +33,7 @@ fn refused(what: &str, e: Refused) -> HttpResponse {
     match e {
         Refused::Problem(p) => conflict(p.code()),
         Refused::Taken => conflict("profile_taken"),
+        Refused::Changed => conflict("changed_meanwhile"),
         Refused::NotConnected => conflict("not_connected"),
         Refused::NotSetUp => conflict("plex_not_set_up"),
         Refused::NoSuchUser => refusal(StatusCode::NOT_FOUND, "not_found"),

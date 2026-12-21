@@ -310,9 +310,12 @@ impl PlexHome {
         Ok(read)
     }
 
-    /// A server that lets the local network in without a sign-in may take any token it does
-    /// not know for its owner's.
-    async fn refuses_strangers(&self) -> Result<(), Problem> {
+    /// Make sure the server turns a made-up token away. One that lets the local network in
+    /// without a sign-in may take any token it does not know for its owner's.
+    ///
+    /// # Errors
+    /// `OpenServer`, or `PlexServer` if it does not answer.
+    pub async fn refuses_strangers(&self) -> Result<(), Problem> {
         let Err(e) = self.server(MADE_UP_TOKEN).sections().await else {
             return Err(Problem::OpenServer);
         };

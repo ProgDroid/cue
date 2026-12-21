@@ -45,9 +45,17 @@ and `restart: unless-stopped` recovers a wedged process.
 - The first account is an admin. Admins add other people under **Settings**, with a
   first password that each person replaces when they sign in. Only admins see the list
   of people and **Sync now**.
-- For now the Plex token and AniList name in the server's configuration belong to the
-  first account: its plays, statuses and scores come from there, so it cannot be
-  removed. Other people rate and mark titles by hand, or import their IMDb ratings.
+- **Everybody can have their own Plex plays and AniList list.** They are read when you
+  connect them and again with every sync.
+  - *Plex:* an admin picks a profile of the server owner's Plex Home for each person,
+    under **Settings > People**. The Plex library has to be shared with that profile.
+    Profiles with a PIN and people outside the Plex Home cannot be connected yet. The
+    profile that `PLEX_TOKEN` belongs to starts out connected to the first account.
+  - *AniList:* everybody enters their own user name under **Settings**. There is no
+    login, so the AniList profile must not be private.
+  - What you rate or mark in cue always wins over what these say.
+- If a source of yours fails, Settings says why, and cue keeps what it had. After three
+  days your picture in the header gets a mark.
 - A device stays signed in for 90 days after its last visit. Changing a password signs
   out the other devices.
 - After five wrong passwords for one name, each further try has to wait, up to a minute.
@@ -56,9 +64,29 @@ and `restart: unless-stopped` recovers a wedged process.
 on the server:
 
 ```sh
-docker compose exec cue cue reset-account              # lists the accounts
-docker compose exec cue cue reset-account 1 "Your name"  # prints a new password
+docker compose exec cue cue reset-account              # lists the accounts and their numbers
+docker compose exec cue cue reset-account 2 "Your name"  # number 2 gets this name and a new password
 ```
+
+### A new Plex token
+
+cue keeps a hash of `PLEX_TOKEN` and notices when it changes. It then asks plex.tv whose
+the new one is, and stores no plays from it until it knows. A new token of the same person
+changes nothing else. If it is somebody else's, their plays go to whoever is connected to
+that profile, and the others are read through the new token, which only works if it belongs
+to the owner of the Plex Home.
+
+If the Plex server lets devices on its network in without signing in (in Plex: Settings >
+Network > "List of IP addresses and networks that are allowed without auth"), only the
+profile of `PLEX_TOKEN` itself can be read, and no new token of another person is accepted:
+such a server may answer for the wrong person. Settings says so.
+
+### Updating to the version with everybody's own Plex and AniList
+
+**Copy the database first**, as described below; an older image refuses to open it
+afterwards. Leave `PLEX_TOKEN` as it is during this update, so that cue can learn whose it
+is; change it later if you want to. `ANILIST_USERNAME` moves to the first account at the
+first start and is ignored from then on.
 
 ### Updating from a version without accounts
 
@@ -98,11 +126,11 @@ All configuration is via environment variables. For Docker, put them in `.env`
 | `OPENAI_API_KEY` | optional | — | Enables embeddings (retrieval for Ask + "similar"). Unset → Ask/similar disabled; `refine` still works. |
 | `MOTN_API_KEY` | optional | — | Movie-of-the-Night (Streaming Availability) sync. Unset → that source is skipped. |
 | `PLEX_URL` | optional | — | Base URL of your Plex server (e.g. `http://10.0.0.5:32400`). |
-| `PLEX_TOKEN` | optional | — | Plex auth token. `PLEX_URL` + `PLEX_TOKEN` together enable the Plex source. |
+| `PLEX_TOKEN` | optional | — | Plex auth token of the server's owner. `PLEX_URL` + `PLEX_TOKEN` together enable the Plex source, and let an admin connect people to their Plex Home profiles. See [A new Plex token](#a-new-plex-token). |
 | `PLEX_WEB_URL` | optional | `PLEX_URL` | Browser-facing Plex base URL for the **"Watch on Plex"** detail links. Set only when the browser can't reach `PLEX_URL` directly (e.g. `PLEX_URL` is a Docker-internal host); otherwise it defaults to `PLEX_URL`. |
 | `REGION` | optional | `gb` | ISO-3166 alpha-2 country for Movie-of-the-Night (e.g. `gb`, `us`). |
 | `SYNC_CRON` | optional | `0 0 3 * * *` | **6-field** cron (`sec min hour dom mon dow`) for the scheduled sync. Validated at startup. |
-| `ANILIST_USERNAME` | optional | — | The first account's AniList user name. Each sync reads its anime scores from the list (no login, so the profile must not be private), averages the seasons of a show, and fills in titles not rated in cue or through the IMDb import. |
+| `ANILIST_USERNAME` | no longer used | — | Everybody enters their own AniList name in Settings. A name found here is given to the first account once and then ignored; you can remove it. |
 | `ASK_MODEL` | optional | `claude-sonnet-5` | Claude model to use for ranking. |
 
 All keys are **server-side only** and are never serialized to the client. Missing

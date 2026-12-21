@@ -67,11 +67,15 @@ held one film and two started shows, so the gain is mostly in what they watch fr
 - **One profile per person, one person per profile.** Two accounts may name the same AniList list.
 - **The main profile** is the one `PLEX_TOKEN` belongs to. Its plays come with the nightly library read, so
   it needs no switch. Account 1 starts with it.
-- **cue remembers whose token `PLEX_TOKEN` is.** While the token is unchanged, the main profile is read even
-  when plex.tv is down. A new token is asked about first: until plex.tv says whose it is, its plays are
-  stored for nobody, and if it is somebody else's, they go to the person connected to that profile, if
-  any. The library itself always syncs. After the update, until plex.tv first answers, account 1 is fed
-  as before, and nobody can be connected or read again by hand.
+- **cue remembers whose token `PLEX_TOKEN` is,** by a hash it stores at the first start. While the token is
+  unchanged, the main profile is read even when plex.tv is down. A new token is asked about first: until
+  plex.tv says whose it is, its plays are stored for nobody, and if it is somebody else's, they go to the
+  person connected to that profile, if any. The library itself always syncs. After the update, until
+  plex.tv first answers, account 1 is fed as before, and nobody can be connected or read again by hand.
+  If the token is replaced in that very window, account 1 keeps its data and has to choose its profile again.
+- **A new token of another person, and a new person for the main profile, are refused while the server is
+  open** (answers a made-up token). A first look at an open server is accepted: it is what fed account 1
+  until now.
 - **A refused `PLEX_TOKEN` is named as such** to everybody it feeds, account 1 included. It does not heal by
   itself: the host has to set a new one.
 - **Before every read of another profile,** in this order; any failure stores nothing:
@@ -89,7 +93,9 @@ held one film and two started shows, so the gain is mostly in what they watch fr
   fail every night.
 - **What a read brings, its error included, is stored only if the connection is still the same** in that very
   transaction, and nobody has read it since. A slow read cannot bring back what a disconnect removed. So connecting can run beside
-  the nightly sync.
+  the nightly sync. A read started by hand is stored only if the person is still connected to what they were
+  when it began; otherwise it says that something changed.
+- **A read that cannot be stored is a failure like any other,** and shown.
 - **Changing** reads the new source first. Only if that works are the old rows replaced, all at once.
 - **Disconnecting Plex** removes that person's Plex marks and episode counts; **disconnecting AniList**
   removes the statuses and scores from the list. Nothing set in cue or imported from IMDb is touched.

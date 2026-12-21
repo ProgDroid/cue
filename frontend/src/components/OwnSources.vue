@@ -20,6 +20,11 @@
         >Disconnect AniList</button>
       </div>
     </form>
+    <template v-if="about === 'anilist'">
+      <p v-if="busy" class="acct__done" role="status">{{ busy }}</p>
+      <p v-if="done" class="acct__done" role="status">{{ done }}</p>
+      <p v-if="error" class="acct__error" role="alert">{{ error }}</p>
+    </template>
     <template v-if="links.plex || links.plexAvailable">
       <hr />
       <p v-if="!links.plex" class="acct__note" data-test="own-plex">
@@ -37,16 +42,18 @@
         </div>
       </div>
     </template>
-    <p v-if="busy" class="acct__done" role="status">{{ busy }}</p>
-    <p v-if="done" class="acct__done" role="status">{{ done }}</p>
-    <p v-if="error" class="acct__error" role="alert">{{ error }}</p>
+    <template v-if="about === 'plex'">
+      <p v-if="busy" class="acct__done" role="status">{{ busy }}</p>
+      <p v-if="done" class="acct__done" role="status">{{ done }}</p>
+      <p v-if="error" class="acct__error" role="alert">{{ error }}</p>
+    </template>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { leave, setAniList, type Connections } from '@/api/connections'
-import { explain } from '@/api/http'
+import { ApiError, explain } from '@/api/http'
 import { count, lastRead, removes } from '@/wording'
 
 const props = defineProps<{ links: Connections; admin: boolean }>()
@@ -54,14 +61,17 @@ const props = defineProps<{ links: Connections; admin: boolean }>()
 const emit = defineEmits<{ changed: [] }>()
 
 const name = ref('')
+/** Which of the two the words below are about. */
+const about = ref<'plex' | 'anilist'>('anilist')
 /** What is being done, while it is. */
 const busy = ref('')
 const done = ref('')
 const error = ref('')
 watch(() => props.links.anilist?.label, (label) => { name.value = label ?? '' }, { immediate: true })
 
-async function attempt(what: string, work: () => Promise<string>): Promise<void> {
+async function attempt(source: 'plex' | 'anilist', what: string, work: () => Promise<string>): Promise<void> {
   if (busy.value) return
+  about.value = source
   done.value = error.value = ''
   busy.value = what
   try {
@@ -69,6 +79,7 @@ async function attempt(what: string, work: () => Promise<string>): Promise<void>
     emit('changed')
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Something went wrong.'
+    if (e instanceof ApiError && e.code === 'changed_meanwhile') emit('changed')
   }
   busy.value = ''
 }
@@ -78,7 +89,7 @@ async function save(): Promise<void> {
   const before = props.links.anilist?.label
   // Saving the same name only reads the list again.
   if (before !== undefined && before !== wanted && !window.confirm(removes('AniList', 'you'))) return
-  await attempt('Reading from AniList…', async () => {
+  await attempt('anilist', 'Reading from AniList…', async () => {
     const n = await setAniList(wanted)
     return `Read from AniList: ${count(n.titles, 'title')}, ${count(n.scores, 'score')}.`
   })
@@ -87,7 +98,7 @@ async function save(): Promise<void> {
 async function disconnect(source: 'plex' | 'anilist'): Promise<void> {
   const called = source === 'plex' ? 'Plex' : 'AniList'
   if (!window.confirm(removes(called, 'you'))) return
-  await attempt('Disconnecting…', async () => {
+  await attempt(source, 'Disconnecting…', async () => {
     await leave(source)
     return `Disconnected from ${called}.`
   })

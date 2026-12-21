@@ -76,6 +76,10 @@ pub enum Problem {
     /// The list had scores and now has none.
     NoScores,
     TooSlow,
+    /// The read was fine, but could not be stored.
+    NotStored,
+    /// The token was replaced before cue knew whose profile this was: see `LOST`.
+    ProfileLost,
 }
 
 impl Problem {
@@ -99,6 +103,8 @@ impl Problem {
             Self::EmptyList => "empty_list",
             Self::NoScores => "no_scores",
             Self::TooSlow => "too_slow",
+            Self::NotStored => "not_stored",
+            Self::ProfileLost => "profile_lost",
         }
     }
 }
@@ -137,6 +143,8 @@ pub enum ConnectError {
     Taken,
     #[error("there is no such account")]
     NoSuchUser,
+    #[error("the connection was changed meanwhile")]
+    Changed,
     #[error(transparent)]
     Db(anyhow::Error),
 }
@@ -181,86 +189,91 @@ pub async fn of(
         .await?)
 }
 
-/// Whose the server's own Plex token is, as far as cue knows.
+/// Whose the server's own Plex token was found to be. A token is recognised by its hash.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TokenOwner {
-    /// plex.tv has never said, so account 1 is fed as it was before anybody could connect.
-    NeverAsked,
-    /// The token with this hash belongs to the main profile, and has been checked.
-    Known { hash: String, id: String },
-    /// The token was replaced and plex.tv has not said whose the new one is. The hash is
-    /// the old one's.
-    Unsure { hash: String },
+pub struct TokenOwner {
+    /// Of the last token cue was sure about.
+    pub hash: String,
+    /// Its owner's id at plex.tv, once plex.tv has said. Until then the token is the one
+    /// that has fed account 1 since before anybody could connect.
+    pub id: Option<String>,
 }
 
 const TOKEN_HASH: &str = "plex.token_hash";
 const TOKEN_ID: &str = "plex.token_id";
-/// Stored as the id while it is not known. No connection has it, so nobody is fed.
-const NOBODY: &str = "?";
+/// The account of somebody who had "the main profile" when the token was replaced, before
+/// plex.tv had said whose it was. Nobody can tell any more; they have to choose again.
+pub const LOST: &str = "lost";
 
-/// Whose the server's own Plex token is.
+/// Whose the server's own Plex token was found to be, if cue ever had one.
 ///
 /// # Errors
 /// Returns an error if a query fails.
-pub async fn token_owner(pool: &SqlitePool) -> anyhow::Result<TokenOwner> {
-    let hash = app_meta::get(pool, TOKEN_HASH).await?;
+pub async fn token_owner(pool: &SqlitePool) -> anyhow::Result<Option<TokenOwner>> {
     let id = app_meta::get(pool, TOKEN_ID).await?;
-    Ok(match (hash, id) {
-        (Some(hash), Some(id)) if id != NOBODY => TokenOwner::Known { hash, id },
-        (Some(hash), _) => TokenOwner::Unsure { hash },
-        (None, _) => TokenOwner::NeverAsked,
-    })
+    let hash = app_meta::get(pool, TOKEN_HASH).await?;
+    Ok(hash.map(|hash| TokenOwner { hash, id }))
 }
 
-/// Remember whose the server's token is, and give the person who had "the main profile"
-/// its id.
+/// Remember the token that feeds account 1, though not yet whose it is, so that another
+/// one is noticed.
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn assume_token(pool: &SqlitePool, hash: &str) -> anyhow::Result<()> {
+    app_meta::set(pool, TOKEN_HASH, hash).await
+}
+
+/// Remember whose the server's token is. If it is the token that fed "the main profile"
+/// all along (`same`), whoever has that gets its id. Otherwise theirs is lost.
 ///
 /// # Errors
 /// Returns an error if a query fails (nothing changes then).
 pub async fn set_token_owner(
     pool: &SqlitePool,
     hash: &str,
-    id: &str,
-    name: &str,
+    (id, name): (&str, &str),
+    same: bool,
 ) -> anyhow::Result<()> {
     let mut tx = begin(pool).await?;
     for (key, value) in [(TOKEN_HASH, hash), (TOKEN_ID, id)] {
         app_meta::set_in(&mut tx, key, value).await?;
     }
+    let (account, label) = if same {
+        (id, name)
+    } else {
+        (LOST, "unknown profile")
+    };
     sqlx::query(
-        "UPDATE connections SET account = ?1, label = ?2
-         WHERE source = 'plex' AND account = '' AND NOT EXISTS (
-             SELECT 1 FROM connections WHERE source = 'plex' AND account = ?1)",
+        "UPDATE connections SET account = ?, label = ? WHERE source = 'plex' AND account = ''",
     )
-    .bind(id)
-    .bind(name)
+    .bind(account)
+    .bind(label)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok(())
 }
 
-/// Feed nobody from the server's token until it is known whose it is.
-///
-/// # Errors
-/// Returns an error if the query fails.
-pub async fn doubt_token_owner(pool: &SqlitePool) -> anyhow::Result<()> {
-    app_meta::set(pool, TOKEN_ID, NOBODY).await
-}
-
 /// Whoever is fed by the server's own Plex token, whose plays come with the catalogue.
 ///
+/// `hash` is that token's. If it is not the one cue is sure about, nobody is: its plays
+/// could be anybody's.
+///
 /// # Errors
 /// Returns an error if the query fails.
-pub async fn main_person(pool: &SqlitePool) -> anyhow::Result<Option<Connection>> {
-    let sql = sqlx::AssertSqlSafe(format!(
-        "{COLUMNS} WHERE source = 'plex'
-             AND account = COALESCE((SELECT value FROM app_meta WHERE key = ?), '')"
-    ));
-    Ok(sqlx::query_as(sql)
-        .bind(TOKEN_ID)
-        .fetch_optional(pool)
-        .await?)
+pub async fn main_person(
+    pool: &SqlitePool,
+    hash: Option<&str>,
+) -> anyhow::Result<Option<Connection>> {
+    let known = token_owner(pool).await?;
+    let id = match (known, hash) {
+        (Some(known), Some(hash)) if known.hash != hash => return Ok(None),
+        (Some(known), _) => known.id.unwrap_or_default(),
+        (None, _) => String::new(),
+    };
+    let sql = sqlx::AssertSqlSafe(format!("{COLUMNS} WHERE source = 'plex' AND account = ?"));
+    Ok(sqlx::query_as(sql).bind(id).fetch_optional(pool).await?)
 }
 
 /// Whether something of `user`'s has failed for so long that they should be told outside
@@ -435,30 +448,52 @@ async fn link(
     Ok(())
 }
 
+/// Fail if `user`'s connection is no longer to `before`, the account it was to when the
+/// reading began (`None` for no connection). Somebody has decided otherwise since.
+async fn unchanged(
+    conn: &mut SqliteConnection,
+    user: UserId,
+    source: Source,
+    before: Option<&str>,
+) -> Result<(), ConnectError> {
+    let now: Option<String> =
+        sqlx::query_scalar("SELECT account FROM connections WHERE user_id = ? AND source = ?")
+            .bind(user)
+            .bind(source)
+            .fetch_optional(conn)
+            .await?;
+    if now.as_deref() == before {
+        Ok(())
+    } else {
+        Err(ConnectError::Changed)
+    }
+}
+
 /// Feed `user` from the Plex profile `account`, starting with what was just read of it.
+///
 /// What another profile said before is removed. Returns how many titles have been played.
+/// `before` is the account they were connected to when the reading began.
 ///
 /// # Errors
-/// `Taken`, `NoSuchUser`, or an error if a query fails. Nothing changes then.
+/// `Changed`, `Taken`, `NoSuchUser`, or an error if a query fails. Nothing changes then.
 pub async fn connect_plex(
     pool: &SqlitePool,
     user: UserId,
+    before: Option<&str>,
     (account, label): (&str, &str),
     read: &PlexRead,
     now: i64,
 ) -> Result<usize, ConnectError> {
     let mut tx = begin(pool).await?;
-    let before: Option<String> =
-        sqlx::query_scalar("SELECT account FROM connections WHERE user_id = ? AND source = 'plex'")
-            .bind(user)
-            .fetch_optional(&mut *tx)
-            .await?;
-    match before.as_deref() {
+    unchanged(&mut tx, user, Source::Plex, before).await?;
+    match before {
         // It may be the very same profile, whose rows could not all be read again.
         Some("") => {
             let e = anyhow::anyhow!("whose profile this account has is not known yet");
             return Err(ConnectError::Db(e));
         }
+        // What is stored is their own, from a profile nobody can name any more.
+        Some(LOST) => {}
         Some(same) if same == account => {}
         _ => forget(&mut tx, user, Source::Plex).await?,
     }
@@ -472,18 +507,22 @@ pub async fn connect_plex(
 }
 
 /// Feed `user` from the `AniList` list of `name`, starting with what was just read of it.
+///
 /// What another list said before is replaced. Returns how many scores are stored.
+/// `before` is the name they were connected to when the reading began.
 ///
 /// # Errors
-/// `NoSuchUser`, or an error if a query fails. Nothing changes then.
+/// `Changed`, `NoSuchUser`, or an error if a query fails. Nothing changes then.
 pub async fn connect_anilist(
     pool: &SqlitePool,
     user: UserId,
+    before: Option<&str>,
     name: &str,
     read: &ListRead,
     now: i64,
 ) -> Result<usize, ConnectError> {
     let mut tx = begin(pool).await?;
+    unchanged(&mut tx, user, Source::Anilist, before).await?;
     let facts = (Some(read.owner), None);
     link(&mut tx, user, Source::Anilist, (name, name), facts, now).await?;
     // Unlike Plex, a list is always replaced as a whole, whoever's it was before.
@@ -609,6 +648,35 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    /// Connect somebody whose connection has not changed since the reading began.
+    async fn connect_plex(
+        pool: &SqlitePool,
+        user: UserId,
+        to: (&str, &str),
+        read: &PlexRead,
+        now: i64,
+    ) -> Result<usize, ConnectError> {
+        let before = of(pool, user, Source::Plex)
+            .await
+            .unwrap()
+            .map(|c| c.account);
+        super::connect_plex(pool, user, before.as_deref(), to, read, now).await
+    }
+
+    async fn connect_anilist(
+        pool: &SqlitePool,
+        user: UserId,
+        name: &str,
+        read: &ListRead,
+        now: i64,
+    ) -> Result<usize, ConnectError> {
+        let before = of(pool, user, Source::Anilist)
+            .await
+            .unwrap()
+            .map(|c| c.account);
+        super::connect_anilist(pool, user, before.as_deref(), name, read, now).await
     }
 
     /// Marks, ratings and episode counts of one person, in short.
@@ -761,6 +829,41 @@ mod tests {
             }
             let after = (rows(&pool, B).await, all(&pool).await.unwrap());
             assert_eq!(after, before, "{meanwhile}");
+        }
+    }
+
+    /// The same for a read somebody asked for: a later decision wins.
+    #[tokio::test]
+    async fn a_connect_does_not_overrule_a_later_decision() {
+        let (pool, _dir) = two_people().await;
+        // Somebody else's connections are not what it is about.
+        connect_plex(&pool, A, ("6", "z"), &plays(&[]), 100)
+            .await
+            .unwrap();
+        connect_anilist(&pool, A, "ana", &list(6, &[]), 100)
+            .await
+            .unwrap();
+        let (old_plays, old_list) = (plays(&[film("tt1")]), list(9, &[("tt2", 8)]));
+        for (before, meanwhile) in [(Some("7"), None), (Some("7"), Some("8")), (None, Some("8"))] {
+            for source in [Source::Plex, Source::Anilist] {
+                disconnect(&pool, B, source).await.unwrap();
+            }
+            if let Some(now) = meanwhile {
+                connect_plex(&pool, B, (now, "y"), &plays(&[film("tt3")]), 100)
+                    .await
+                    .unwrap();
+                connect_anilist(&pool, B, now, &list(10, &[("tt4", 6)]), 100)
+                    .await
+                    .unwrap();
+            }
+            let state = (rows(&pool, B).await, all(&pool).await.unwrap());
+            for to in ["7", "9"] {
+                let late = super::connect_plex(&pool, B, before, (to, "x"), &old_plays, 100).await;
+                assert!(matches!(late, Err(ConnectError::Changed)), "{late:?}");
+                let late = super::connect_anilist(&pool, B, before, to, &old_list, 100).await;
+                assert!(matches!(late, Err(ConnectError::Changed)), "{late:?}");
+            }
+            assert_eq!((rows(&pool, B).await, all(&pool).await.unwrap()), state);
         }
     }
 

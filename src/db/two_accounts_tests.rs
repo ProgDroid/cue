@@ -230,10 +230,10 @@ b_never_changes_a! {
     }
     bs_new_connections_leave_a_alone: |pool| {
         let read = plays(&[play("tt1", 3, 12, 900)]);
-        connections::connect_plex(&pool, B, ("20", "x"), &read, 1_000).await.unwrap();
+        connections::connect_plex(&pool, B, Some("2"), ("20", "x"), &read, 1_000).await.unwrap();
         let read = list(&[("tt3".into(), Mark::Dropped, 900)], vec![synced("tt3", 2)]);
         // The very list A follows.
-        connections::connect_anilist(&pool, B, "1", &read, 1_000).await.unwrap();
+        connections::connect_anilist(&pool, B, Some("2"), "1", &read, 1_000).await.unwrap();
     }
     bs_disconnected_plex_leaves_a_alone: |pool| {
         connections::disconnect(&pool, B, Source::Plex).await.unwrap();

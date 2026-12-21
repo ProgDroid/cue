@@ -198,6 +198,27 @@ describe('Plex in the people list', () => {
     expect(w.find('[data-test="plex-form"]').exists()).toBe(true)
   })
 
+  it('drops what came in before once a night has failed', async () => {
+    const w = await open(true)
+    answers['PUT /api/users/1/plex'] = [200, { films: 3, shows: 1 }]
+    await click(w, '[data-test="plex-1"] [data-test="plex-again"]')
+    expect(w.get('[data-test="plex-1"]').text()).toContain('3 films')
+    people[0].plex = link('Ana', 'plex_tv')
+    await w.findComponent({ name: 'PeopleCard' }).vm.refresh()
+    await flushPromises()
+    expect(w.get('[data-test="plex-1"]').text()).toContain('plex.tv did not answer')
+    expect(w.get('[data-test="plex-1"]').text()).not.toContain('3 films')
+  })
+
+  it('shows what somebody else has changed meanwhile', async () => {
+    const w = await open(true)
+    answers['PUT /api/users/1/plex'] = [409, { error: 'changed_meanwhile' }]
+    people[0].plex = null
+    await click(w, '[data-test="plex-1"] [data-test="plex-again"]')
+    expect(w.get('[data-test="plex-1"] [role="alert"]').text()).toContain('changed somewhere else')
+    expect(w.get('[data-test="plex-1"]').text()).toContain('Plex: not connected')
+  })
+
   it('shows a failed night, without the name of an AniList list', async () => {
     people[0].plex = link('Ana', 'token_refused')
     people[1].anilist = { readAt: READ_AT, error: 'no_such_list' }
@@ -205,6 +226,14 @@ describe('Plex in the people list', () => {
     expect(w.get('[data-test="plex-1"] [data-test="plex-problem"]').text()).toContain('PLEX_TOKEN')
     expect(w.get('[data-test="anilist-2"]').text()).toContain('could not be read last time')
     expect(w.find('[data-test="anilist-1"]').exists()).toBe(false)
+  })
+
+  it('says nothing about a list that was read, and when a profile was not read yet', async () => {
+    people[0].plex = { label: 'Ana', readAt: null, error: null }
+    people[1].anilist = { readAt: READ_AT, error: null }
+    const w = await open(true)
+    expect(w.get('[data-test="plex-1"]').text()).toContain('Plex: Ana · not read yet')
+    expect(w.find('[data-test="anilist-2"]').exists()).toBe(false)
   })
 
   it('without a Plex says nothing, except to somebody who still has one', async () => {
@@ -270,6 +299,35 @@ describe('one\'s own account', () => {
     expect(asked('/api/users')).toBe(1)
   })
 
+  it('says what happened beside what it happened to', async () => {
+    own.anilist = link('ana')
+    const w = await open(true)
+    const heard = (words: string) => {
+      const text = w.get('[data-test="own-sources"]').text()
+      return [text.indexOf(words), text.indexOf('Plex: Ana')]
+    }
+    answers['PUT /api/connections/anilist'] = [200, { titles: 2, scores: 1 }]
+    await submit(w, 'anilist-form')
+    const [came, plex] = heard('Read from AniList')
+    expect(came).toBeGreaterThan(-1)
+    expect(plex).toBeGreaterThan(came)
+    expect(w.findAll('[data-test="own-sources"] [role="status"]')).toHaveLength(1)
+    answers['DELETE /api/connections/plex'] = [500, {}]
+    await click(w, '[data-test="own-plex-leave"]')
+    expect(w.findAll('[data-test="own-sources"] [role="alert"]')).toHaveLength(1)
+    expect(w.find('[data-test="own-plex"] ~ [role="alert"]').exists()).toBe(true)
+  })
+
+  it('shows what was changed somewhere else meanwhile', async () => {
+    own.anilist = link('ana')
+    const w = await open(false)
+    answers['PUT /api/connections/anilist'] = [409, { error: 'changed_meanwhile' }]
+    own.anilist = null
+    await submit(w, 'anilist-form')
+    expect(w.get('[data-test="own-sources"] [role="alert"]').text()).toContain('changed somewhere else')
+    expect(w.find('[data-test="anilist-leave"]').exists()).toBe(false)
+  })
+
   it('explains a refusal and keeps what was typed', async () => {
     const w = await open(false)
     answers['PUT /api/connections/anilist'] = [409, { error: 'no_such_list' }]
@@ -288,13 +346,16 @@ describe('one\'s own account', () => {
 })
 
 describe('words', () => {
-  it('has some for every code the server uses, and for one it does not know', () => {
+  it('has some for every code the server uses, and for one it does not know', async () => {
     const fallback = explain('something_new')
     expect(fallback).toBe('The last read failed. cue tries again every night.')
-    for (const code of [
-      'token_refused', 'plex_tv', 'plex_server', 'open_server', 'wrong_person', 'profile_gone', 'has_pin',
-      'not_shared', 'no_libraries', 'library_missing', 'anilist_down', 'id_map_down', 'no_such_list',
-      'empty_list', 'no_scores', 'too_slow',
-    ]) expect(explain(code), code).not.toBe(fallback)
+    const { readFileSync } = await vi.importActual<{ readFileSync: (path: string, as: 'utf8') => string }>('node:fs')
+    const codes = (file: string, from: string, pattern: RegExp) =>
+      [...readFileSync(`../src/${file}`, 'utf8').split(from)[1].matchAll(pattern)].map((m) => m[1])
+    const problems = codes('db/connections.rs', 'impl Problem {', /Self::\w+ => "([a-z_]+)"/g)
+    const refusals = codes('routes/connections.rs', 'fn ', /conflict\("([a-z_]+)"\)/g)
+    expect(problems).toContain('too_slow')
+    expect(refusals).toContain('profile_taken')
+    for (const code of [...problems, ...refusals]) expect(explain(code), code).not.toBe(fallback)
   })
 })

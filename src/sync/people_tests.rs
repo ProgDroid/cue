@@ -256,21 +256,168 @@ async fn the_old_token_coming_back_feeds_account_1_again() {
     });
     w.plex_tv_down();
     w.night("cys").await;
-    assert_eq!(connections::main_person(&w.pool).await.unwrap(), None);
+    let main = |token| {
+        let (pool, hash) = (w.pool.clone(), token_hash(token));
+        async move { connections::main_person(&pool, Some(&hash)).await.unwrap() }
+    };
+    assert_eq!(main("cys").await, None);
     w.plex.set(|f| {
         f.repair();
         f.person(ANA).films.push(("tt9", 1));
     });
     w.night("owner").await;
     assert!(w.rows(A).await.contains(&"plex tt9 watched".into()));
+    assert_eq!(main("owner").await.unwrap().user, A);
+}
+
+/// The token is replaced while plex.tv has never answered: nobody can tell any more whose
+/// plays account 1 has had, but they are its own.
+#[actix_web::test]
+async fn a_token_replaced_before_plex_tv_ever_answered_is_noticed() {
+    let w = World::new().await;
+    w.plex_tv_down();
+    w.night("owner").await;
+    assert_eq!(w.rows(A).await, ANAS);
+    w.plex.set(|f| {
+        f.tokens.insert("bos".into(), BO.into());
+    });
+    w.night("bos").await;
+    assert_eq!(w.rows(A).await, ANAS);
+    assert_eq!(w.error(A, Source::Plex).await.as_deref(), Some("plex_tv"));
+
+    w.plex.set(crate::sync::fake_plex::State::repair);
+    w.night("nobodys").await;
+    let error = w.error(A, Source::Plex).await;
+    assert_eq!(error.as_deref(), Some("token_refused"));
+    w.night("bos").await;
+    assert_eq!(w.rows(A).await, ANAS);
+    let error = w.error(A, Source::Plex).await;
+    assert_eq!(error.as_deref(), Some("profile_lost"));
+    let people = w.people("bos");
     assert_eq!(
-        connections::main_person(&w.pool)
-            .await
-            .unwrap()
-            .unwrap()
-            .user,
-        A
+        problem(people.connect_plex(A, None).await),
+        Problem::ProfileLost
     );
+    // Chosen again, it keeps what it had, a film no longer on Plex included.
+    w.plex.set(|f| f.person(ANA).films.clear());
+    people.connect_plex(A, Some(ANA)).await.unwrap();
+    assert_eq!(w.rows(A).await, ANAS);
+    assert_eq!(w.error(A, Source::Plex).await, None);
+}
+
+/// An open server answers a token it does not know as its owner, Ana.
+#[actix_web::test]
+async fn on_an_open_server_only_a_token_known_before_is_believed() {
+    let w = World::new().await;
+    w.plex.set(|f| f.open = true);
+    w.night("owner").await;
+    assert_eq!(w.rows(A).await, ANAS, "as before the update");
+    w.people("owner").connect_plex(A, None).await.unwrap();
+
+    // Her own new token brings nobody else's plays, whatever the server does.
+    w.plex.set(|f| {
+        f.tokens.insert("ana2".into(), ANA.into());
+    });
+    w.people("ana2").check_token().await.unwrap();
+    // Known to plex.tv as Bo's, but not to the server.
+    w.plex.set(|f| {
+        f.cloud_tokens.insert("bos".into(), BO.into());
+    });
+    let people = w.people("bos");
+    assert_eq!(problem(people.check_token().await), Problem::OpenServer);
+    assert_eq!(problem(people.profiles().await), Problem::OpenServer);
+    w.night("bos").await;
+    assert_eq!(w.rows(A).await, ANAS);
+    assert_eq!(w.rows(B).await, NOTHING);
+    let error = w.error(A, Source::Plex).await;
+    assert_eq!(error.as_deref(), Some("open_server"));
+
+    // Nor may anybody new be given the main profile there.
+    let people = w.people("owner");
+    people.disconnect(A, Source::Plex).await.unwrap();
+    let refused = people.connect_plex(C, Some(ANA)).await;
+    assert_eq!(problem(refused), Problem::OpenServer);
+}
+
+#[actix_web::test]
+async fn what_cannot_be_stored_is_a_failure_people_see() {
+    let w = World::new().await;
+    let people = w.people("owner");
+    people.connect_plex(B, Some(BO)).await.unwrap();
+    w.night("owner").await;
+    let (a, b) = (w.rows(A).await, w.rows(B).await);
+    sqlx::query(
+        "CREATE TRIGGER full BEFORE INSERT ON watch_state
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    )
+    .execute(&w.pool)
+    .await
+    .unwrap();
+    w.night("owner").await;
+    for user in [A, B] {
+        let error = w.error(user, Source::Plex).await;
+        assert_eq!(error.as_deref(), Some("not_stored"), "{user:?}");
+    }
+    assert_eq!((w.rows(A).await, w.rows(B).await), (a, b));
+}
+
+#[actix_web::test]
+async fn a_failure_that_cannot_be_noted_stops_nothing() {
+    let w = World::new().await;
+    sqlx::query(
+        "CREATE TRIGGER full BEFORE UPDATE ON connections
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    )
+    .execute(&w.pool)
+    .await
+    .unwrap();
+    w.plex.set(|f| f.trouble("server", Trouble::Status(503)));
+    w.night("owner").await;
+    let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sync_runs")
+        .fetch_one(&w.pool)
+        .await
+        .unwrap();
+    assert_eq!(runs, 1, "the failed source is on record");
+}
+
+#[actix_web::test]
+async fn a_main_profile_without_libraries_is_a_failure() {
+    let w = World::new().await;
+    w.plex.set(|f| f.person(ANA).shows = vec![("tt2", 5, 10)]);
+    w.night("owner").await;
+    let before = w.rows(A).await;
+    w.plex.set(|f| f.person(ANA).libraries = vec![]);
+    w.night("owner").await;
+    assert_eq!(w.rows(A).await, before);
+    let error = w.error(A, Source::Plex).await;
+    assert_eq!(error.as_deref(), Some("no_libraries"));
+}
+
+/// A press of the button is slow, and somebody decides otherwise meanwhile.
+#[actix_web::test]
+async fn a_later_decision_wins_over_a_slow_connect() {
+    let w = World::new().await;
+    let people = w.people("owner");
+    people.connect_plex(B, Some(BO)).await.unwrap();
+    w.plex
+        .set(|f| f.trouble("resources", Trouble::Slow(Duration::from_millis(400))));
+    let change = async {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        people.disconnect(B, Source::Plex).await.unwrap();
+    };
+    let (late, ()) = tokio::join!(people.connect_plex(B, None), change);
+    assert!(matches!(late, Err(Refused::Changed)), "{late:?}");
+    assert_eq!(w.rows(B).await, NOTHING);
+
+    // Two at once: the first to be stored stays.
+    let both = tokio::join!(
+        people.connect_plex(B, Some(BO)),
+        people.connect_plex(B, Some(CY)),
+    );
+    let stored = [both.0.is_ok(), both.1.is_ok()];
+    assert!(stored[0] != stored[1], "{both:?}");
+    let kept = if stored[0] { BO } else { CY };
+    assert_eq!(w.link(B, Source::Plex).await.account, kept);
 }
 
 #[actix_web::test]

@@ -13,6 +13,12 @@ came from, and a pointer to a detail doc when there is one.
 - **A phone layout** (2026-12-21, from the accounts design; bead `cue-eel.19`). The user will use cue from a phone
   too, but the frontend was designed for a desktop only. The new sign-in page will fit a phone; the grid,
   title view, filters and Settings do not yet have a layout for one.
+- **An open Plex server and a token that is not the owner's** (2026-12-21, server review of accounts stage 2;
+  no bead). If the server answers anybody on its network, `PLEX_TOKEN` belongs to somebody who is not the
+  server's owner, and that token is then revoked, the server may answer the nightly library read as its
+  owner, and those plays would go to the person `PLEX_TOKEN` belonged to. All three at once is rare, and
+  checking for it every night would stop a main profile that has always worked on an open server. If it
+  matters: ask the server whose token it was given.
 - **Better AniList scores for shows with several parts** (2026-12-18, same review; bead `cue-eel.2`).
   When several AniList entries share one IMDb id, the public score is dropped because cue cannot tell
   which part to use. The user's own scores are averaged instead (JoJo: nine entries, 60 to 100, stored

@@ -29,7 +29,11 @@ const MESSAGES: Record<string, string> = {
   empty_list: 'The AniList list is empty now, so cue kept what it had. If that is right, press Save.',
   no_scores: 'The AniList list has no scores any more, so cue kept what it had. If that is right, press Save.',
   too_slow: 'Reading took too long, so nothing has changed. Try again later.',
+  not_stored: 'What was read could not be saved. cue tries again every night; the server\'s log says more.',
+  profile_lost: 'The server\'s Plex token was replaced before cue knew whose profile this was. '
+    + 'Choose the profile again; nothing is lost.',
   profile_taken: 'Another account has that profile.',
+  changed_meanwhile: 'This was changed somewhere else meanwhile, so nothing was saved. This is how it is now.',
   not_connected: 'There is nothing to read again. Choose a profile first.',
   plex_not_set_up: 'Plex is not set up on this server.',
 }

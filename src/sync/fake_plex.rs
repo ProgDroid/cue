@@ -49,6 +49,8 @@ pub struct State {
     pub people: Vec<Person>,
     /// Tokens that work at plex.tv and on the server, and whose they are.
     pub tokens: HashMap<String, String>,
+    /// Tokens that only plex.tv knows.
+    pub cloud_tokens: HashMap<String, String>,
     /// Whether plex.tv lists the Plex Home.
     pub home_listed: bool,
     /// The server lets in whoever asks, as its owner.
@@ -186,7 +188,11 @@ fn unauthorized() -> HttpResponse {
 
 async fn whoami(req: HttpRequest, state: Shared) -> HttpResponse {
     let token = header(&req, "x-plex-token");
-    let who = person_of(&state.lock().unwrap(), &token);
+    let who = {
+        let state = state.lock().unwrap();
+        let cloud_only = state.cloud_tokens.get(&token).map(|id| (id.clone(), false));
+        cloud_only.or_else(|| person_of(&state, &token))
+    };
     let Some((id, switched)) = who else {
         return unauthorized();
     };
