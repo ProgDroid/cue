@@ -14,8 +14,10 @@ New, pushed but not yet on your server:
   request could hang the nightly sync until you restarted cue.
 - Each sync reads your Plex library once instead of twice.
 
-Next: a login. A design is waiting for your answer: where you will use cue from, and whether
-anyone else will use it.
+Next: separate accounts, so each person has their own ratings, statuses and "For you". The design
+is in `docs/superpowers/specs/2026-12-21-cue-accounts-design.md` and waits for your approval and two
+answers: whether the other person signs in to Plex with their own email, and whether you want to
+manage people in Settings (suggested) or by a command on the server. Nothing is built yet.
 
 ## How to run
 - Backend tests: `cargo test`. Lint gate: `cargo clippy --all-targets -- -D warnings`.
@@ -70,8 +72,8 @@ newest of those and your own choice wins. "To watch" hides what you are done wit
 - The rating filter misbehaves.
 
 ## Housekeeping
-- Two ideas for next are in `docs/parking-lot.md`: a login, and better AniList scores for
-  shows with several parts.
+- Two ideas for later are in `docs/parking-lot.md`: a phone layout, and better AniList scores
+  for shows with several parts.
 - When you rate more on IMDb, export and upload again. IMDb offers no automatic way.
 
 ## Known rough edges
