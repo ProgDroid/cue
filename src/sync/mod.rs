@@ -7,20 +7,24 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use sqlx::SqlitePool;
 
-use crate::db::connections::PlexRead;
+use crate::db::connections::{self, Connection, PlexRead};
 use crate::db::motn_meta::now_unix;
-use crate::db::users::UserId;
-use crate::db::{sync_runs, watch_state};
+use crate::db::sync_runs;
 use crate::models::{Service, TitleKind};
 use crate::services::embeddings::{backfill, Embedder};
 use crate::services::for_you::ForYouService;
+use people::People;
+use plex_home::owner_problem;
 
 pub mod anilist;
 pub mod anilist_ratings;
 #[cfg(test)]
+pub(crate) mod fake_anilist;
+#[cfg(test)]
 pub(crate) mod fake_plex;
 pub mod merge;
 pub mod motn;
+pub mod people;
 pub mod plex;
 pub mod plex_home;
 pub mod store;
@@ -157,6 +161,8 @@ pub async fn run_sync(
     let mut ok_services: Vec<Service> = Vec::new();
     let mut ok_sources: Vec<Answered> = Vec::new();
     let mut failures: Vec<(Service, String)> = Vec::new();
+    // Before the reading starts, so that a change made meanwhile wins.
+    let main = connections::main_person(pool).await?;
 
     for src in sources {
         match src.fetch().await {
@@ -170,6 +176,10 @@ pub async fn run_sync(
                 tracing::error!("sync source {} failed: {e:#}", src.name());
                 for s in src.services() {
                     failures.push((*s, format!("{e:#}")));
+                }
+                if let (Some(main), true) = (&main, src.services().contains(&Service::Plex)) {
+                    let problem = owner_problem(&e);
+                    connections::note_failure(pool, main, problem, now_unix()).await?;
                 }
             }
         }
@@ -223,7 +233,7 @@ pub async fn run_sync(
         tracing::info!("sync pruned {pruned} orphaned titles");
     }
 
-    sync_watch_data(pool, &ok_sources).await;
+    sync_watch_data(pool, &ok_sources, main.as_ref()).await;
 
     // Persist server-global metadata (e.g. Plex machineIdentifier) from each
     // successful source. Non-fatal: a failure logs and leaves the prior value,
@@ -263,12 +273,14 @@ pub async fn run_sync(
 ///
 /// Secondary enrichment: an error is logged, never fatal. A source that failed, or that
 /// does not know plays (MOTN), replaces nothing, so an outage cannot wipe Plex's rows.
-/// The server's own Plex token speaks for the first account.
-async fn sync_watch_data(pool: &SqlitePool, sources: &[Answered<'_>]) {
+/// The plays are those of whoever owns the server's Plex token, `main`. If nobody here
+/// has that profile, or it is not known whose the token is, they are nobody's.
+async fn sync_watch_data(pool: &SqlitePool, sources: &[Answered<'_>], main: Option<&Connection>) {
     for (src, plays) in sources {
-        if let Some(read) = plays {
-            match watch_state::replace_plex(pool, UserId::OWNER, &read.records, now_unix()).await {
-                Ok(n) => tracing::info!("sync: {n} titles played on {}", src.name()),
+        if let (Some(read), Some(main)) = (plays, main) {
+            match connections::refresh_plex(pool, main, read, now_unix()).await {
+                Ok(Some(n)) => tracing::info!("sync: {n} titles played on {}", src.name()),
+                Ok(None) => tracing::info!("sync: the main profile changed meanwhile"),
                 Err(e) => tracing::error!("storing plays from {} failed: {e:#}", src.name()),
             }
         }
@@ -286,7 +298,7 @@ pub struct SyncRunner {
     sources: Vec<Arc<dyn CatalogueSource>>,
     embedder: Option<Arc<dyn Embedder>>,
     anilist_dir: Option<std::path::PathBuf>,
-    anilist_user: Option<String>,
+    people: Option<Arc<People>>,
     for_you: Option<Arc<ForYouService>>,
     running: AtomicBool,
 }
@@ -298,7 +310,7 @@ impl SyncRunner {
         sources: Vec<Arc<dyn CatalogueSource>>,
         embedder: Option<Arc<dyn Embedder>>,
         anilist_dir: Option<std::path::PathBuf>,
-        anilist_user: Option<String>,
+        people: Option<Arc<People>>,
         for_you: Option<Arc<ForYouService>>,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -306,7 +318,7 @@ impl SyncRunner {
             sources,
             embedder,
             anilist_dir,
-            anilist_user,
+            people,
             for_you,
             running: AtomicBool::new(false),
         })
@@ -335,6 +347,12 @@ impl SyncRunner {
         let me = Arc::clone(self);
         tokio::spawn(async move {
             let embedder = me.embedder.as_deref();
+            let plex = me.people.as_ref().filter(|p| p.has_plex());
+            if let Some(people) = plex {
+                if let Err(e) = people.check_token().await {
+                    tracing::warn!("whose the server's Plex token is could not be checked: {e}");
+                }
+            }
             if let Err(e) = run_sync(&me.pool, &me.sources, embedder).await {
                 tracing::error!("sync run failed: {e:#}");
             }
@@ -342,15 +360,9 @@ impl SyncRunner {
                 if let Err(e) = anilist::enrich(&me.pool, &dir).await {
                     tracing::error!("anilist enrich failed: {e:#}");
                 }
-                if let Some(list) = &me.anilist_user {
-                    let owner = UserId::OWNER;
-                    match anilist_ratings::sync(&me.pool, owner, &dir, list, embedder).await {
-                        Ok(n) => tracing::info!("anilist: {n} ratings from the user's list"),
-                        Err(e) => {
-                            tracing::error!("anilist ratings sync failed, keeping the old: {e:#}");
-                        }
-                    }
-                }
+            }
+            if let Some(people) = &me.people {
+                people.sync_all().await;
             }
             me.running.store(false, Ordering::Release);
             // Every sync invalidates what For you and Ask keep in memory. Reload it
@@ -626,6 +638,26 @@ mod orchestrator_tests {
     }
 
     #[tokio::test]
+    async fn only_a_failure_of_plex_is_noted_on_the_main_profile() {
+        let (p, _dir) = pool().await;
+        for (name, service, noted) in [
+            ("motn", Service::Disney, None),
+            ("plex", Service::Plex, Some("plex_server")),
+        ] {
+            let down = Arc::new(WatchFake {
+                name,
+                services: vec![service],
+                fetch: Err(anyhow::anyhow!("down")),
+                plays: None,
+                episode_checks: AtomicUsize::new(0),
+            }) as Arc<dyn CatalogueSource>;
+            run_sync(&p, &[down], None).await.unwrap();
+            let main = connections::main_person(&p).await.unwrap().unwrap();
+            assert_eq!(main.error.as_deref(), noted, "{name}");
+        }
+    }
+
+    #[tokio::test]
     async fn source_without_plays_does_not_touch_them() {
         let (p, _dir) = pool().await;
         sqlx::query("INSERT INTO watch_state VALUES (1,'ttOLD','plex','watched',1)")
@@ -848,7 +880,10 @@ mod orchestrator_tests {
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         }
         assert_eq!(for_you.computations(), 1, "computed with no request");
-        for_you.get(&p, UserId::OWNER).await.unwrap();
+        for_you
+            .get(&p, crate::db::users::UserId::OWNER)
+            .await
+            .unwrap();
         assert_eq!(for_you.computations(), 1, "the request reuses it");
     }
 }

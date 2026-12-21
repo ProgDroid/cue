@@ -3,9 +3,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::time::Duration;
 
 use serde::Deserialize;
 use sqlx::SqlitePool;
+use tokio::time::Instant;
 
 use crate::db::app_meta;
 use crate::db::motn_meta::now_unix;
@@ -224,9 +226,29 @@ const REFRESHED_AT: &str = "anilist.refreshed_at";
 /// Scores drift while a show airs; a week keeps them current for ~25 requests.
 const REFRESH_SECS: i64 = 7 * 24 * 60 * 60;
 /// `AniList` allows 30 requests a minute when degraded, 90 normally.
-pub(super) const REQUEST_GAP: std::time::Duration = std::time::Duration::from_secs(2);
+pub(super) const REQUEST_GAP: Duration = Duration::from_secs(2);
+
+/// Keeps requests to `AniList` apart, whoever they are for: it counts them by address.
+pub(super) struct Gap(tokio::sync::Mutex<Option<Instant>>);
+
+pub(super) static GAP: Gap = Gap(tokio::sync::Mutex::const_new(None));
+
+impl Gap {
+    /// Wait until `gap` after the last request anybody made, in turn.
+    pub(super) async fn wait(&self, gap: Duration) {
+        let mut last = self.0.lock().await;
+        if let Some(at) = *last {
+            tokio::time::sleep_until(at + gap).await;
+        }
+        *last = Some(Instant::now());
+        drop(last);
+    }
+}
 
 pub(super) async fn load_map(client: &reqwest::Client, path: &Path) -> anyhow::Result<AnimeIdMap> {
+    // One at a time, or a second reader could find the file half written.
+    static LOADING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _alone = LOADING.lock().await;
     let fresh = std::fs::metadata(path)
         .ok()
         .and_then(|m| m.modified().ok())
@@ -319,10 +341,8 @@ pub async fn enrich(pool: &SqlitePool, data_dir: &Path) -> anyhow::Result<u64> {
 
     let mut scored = 0;
     let mut complete = true;
-    for (i, chunk) in pending.chunks(50).enumerate() {
-        if i > 0 {
-            tokio::time::sleep(REQUEST_GAP).await;
-        }
+    for chunk in pending.chunks(50) {
+        GAP.wait(REQUEST_GAP).await;
         let ids: Vec<i64> = chunk.iter().map(|(_, a)| *a).collect();
         let score_map = match fetch_scores(&client, &ids).await {
             Ok(s) => s.into_iter().collect::<HashMap<i64, Option<f64>>>(),
@@ -356,6 +376,21 @@ mod tests {
     use super::*;
 
     const SAMPLE: &str = include_str!("testdata/fribb_sample.json");
+
+    #[tokio::test(start_paused = true)]
+    async fn requests_are_kept_apart_whoever_makes_them() {
+        let gap = Gap(tokio::sync::Mutex::const_new(None));
+        let start = Instant::now();
+        let ask = || async {
+            gap.wait(REQUEST_GAP).await;
+            start.elapsed().as_secs()
+        };
+        assert_eq!(tokio::join!(ask(), ask(), ask()), (0, 2, 4));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(ask().await, 6);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(ask().await, 66, "no wait when it has been long enough");
+    }
 
     async fn pool() -> (sqlx::SqlitePool, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();

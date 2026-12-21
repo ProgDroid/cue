@@ -26,7 +26,6 @@ pub enum Trouble {
     Status(u16),
     Garbage,
     /// Answers, but only after this long.
-    #[allow(dead_code)] // until the next step uses it
     Slow(Duration),
 }
 
@@ -66,10 +65,16 @@ impl State {
         self.people.iter_mut().find(|p| p.id == id).unwrap()
     }
 
-    /// Break one of `users`, `switch`, `whoami`, `resources`, `identity` and `library`.
-    /// `whoami` and `library` are broken for other people only, not for the owner.
+    /// Break a step. At plex.tv: `users`, `switch`, `resources`, `owner` (whose the
+    /// server's own token is) and `whoami` (whose a switched one is). On the server:
+    /// `identity`, `library` (for a switched token) and `server` (everything).
     pub fn trouble(&mut self, step: &'static str, trouble: Trouble) {
         self.troubles.insert(step, trouble);
+    }
+
+    /// End all troubles.
+    pub fn repair(&mut self) {
+        self.troubles.clear();
     }
 }
 
@@ -185,10 +190,9 @@ async fn whoami(req: HttpRequest, state: Shared) -> HttpResponse {
     let Some((id, switched)) = who else {
         return unauthorized();
     };
-    if switched {
-        if let Some(answer) = troubled(&state, "whoami").await {
-            return answer;
-        }
+    let step = if switched { "whoami" } else { "owner" };
+    if let Some(answer) = troubled(&state, step).await {
+        return answer;
     }
     let mut state = state.lock().unwrap();
     state.calls.push(format!("whoami {token}"));
@@ -281,8 +285,10 @@ async fn resources(req: HttpRequest, state: Shared) -> HttpResponse {
 }
 
 async fn identity(state: Shared) -> HttpResponse {
-    if let Some(answer) = troubled(&state, "identity").await {
-        return answer;
+    for step in ["server", "identity"] {
+        if let Some(answer) = troubled(&state, step).await {
+            return answer;
+        }
     }
     HttpResponse::Ok().json(json!({ "MediaContainer": { "machineIdentifier": MACHINE } }))
 }
@@ -297,6 +303,9 @@ fn let_in(state: &State, token: &str) -> Option<String> {
 
 async fn sections(req: HttpRequest, state: Shared) -> HttpResponse {
     let token = header(&req, "x-plex-token");
+    if let Some(answer) = troubled(&state, "server").await {
+        return answer;
+    }
     if token.starts_with("server-") {
         if let Some(answer) = troubled(&state, "library").await {
             return answer;

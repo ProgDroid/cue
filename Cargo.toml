@@ -29,6 +29,7 @@ getrandom = "0.4"
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
 
 # Hashing one password unoptimised takes about a second.
 [profile.dev.package.argon2]

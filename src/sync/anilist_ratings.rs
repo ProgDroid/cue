@@ -5,18 +5,15 @@
 //! scores of one `IMDb` title are averaged.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::time::Duration;
 
 use serde::Deserialize;
-use sqlx::SqlitePool;
 
-use super::anilist::{load_map, AnimeIdMap, ANILIST_URL, REQUEST_GAP};
-use crate::db::user_data;
-use crate::db::users::UserId;
-use crate::db::watch_state::{self, Mark};
+use super::anilist::{AnimeIdMap, ANILIST_URL, GAP, REQUEST_GAP};
+use crate::db::connections::{Connection, ListRead, Problem};
+use crate::db::watch_state::Mark;
 use crate::import::imdb_ratings::RatedTitle;
 use crate::models::TitleKind;
-use crate::services::embeddings::{backfill_rated, Embedder};
 
 /// One rating derived from the list, keyed like `user_ratings.imdb_id`.
 #[derive(Debug, PartialEq, Eq)]
@@ -30,7 +27,7 @@ pub struct SyncedRating {
 }
 
 const LIST_QUERY: &str = "query($user:String,$chunk:Int){MediaListCollection(userName:$user,\
-type:ANIME,status_not:PLANNING,chunk:$chunk,perChunk:500){hasNextChunk lists{entries{\
+type:ANIME,status_not:PLANNING,chunk:$chunk,perChunk:500){user{id} hasNextChunk lists{entries{\
 status score(format:POINT_100) updatedAt media{id format startDate{year} genres \
 title{english romaji}}}}}}";
 
@@ -99,7 +96,9 @@ struct Resp {
 
 #[derive(Deserialize)]
 struct RespError {
+    #[serde(default)]
     message: String,
+    status: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -111,8 +110,14 @@ struct RespData {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Collection {
+    user: Option<Member>,
     has_next_chunk: Option<bool>,
     lists: Vec<List>,
+}
+
+#[derive(Deserialize)]
+struct Member {
+    id: i64,
 }
 
 #[derive(Deserialize)]
@@ -120,15 +125,35 @@ struct List {
     entries: Vec<Entry>,
 }
 
-/// Parse one chunk into its entries and whether more follow.
-fn parse_chunk(body: &str) -> anyhow::Result<(Vec<Entry>, bool)> {
-    let r: Resp = serde_json::from_str(body)?;
+/// One part of a list.
+struct Chunk {
+    /// Whose list it is.
+    owner: i64,
+    entries: Vec<Entry>,
+    more: bool,
+}
+
+fn parse_chunk(body: &str) -> Result<Chunk, Problem> {
+    let r: Resp = serde_json::from_str(body).map_err(|e| {
+        tracing::warn!("AniList's answer makes no sense: {e}");
+        Problem::AnilistDown
+    })?;
     let Some(c) = r.data.and_then(|d| d.collection) else {
-        let why: Vec<String> = r.errors.into_iter().map(|e| e.message).collect();
-        anyhow::bail!("AniList returned no list: {}", why.join("; "));
+        let hidden =
+            |e: &RespError| e.status == Some(404) || e.message.to_lowercase().contains("private");
+        if r.errors.iter().any(hidden) {
+            return Err(Problem::NoSuchList);
+        }
+        // The messages could repeat the name that was asked for, so only the codes.
+        let codes: Vec<Option<i64>> = r.errors.iter().map(|e| e.status).collect();
+        tracing::warn!("AniList returned no list: {codes:?}");
+        return Err(Problem::AnilistDown);
     };
-    let more = c.has_next_chunk.unwrap_or(false);
-    Ok((c.lists.into_iter().flat_map(|l| l.entries).collect(), more))
+    Ok(Chunk {
+        owner: c.user.ok_or(Problem::AnilistDown)?.id,
+        more: c.has_next_chunk.unwrap_or(false),
+        entries: c.lists.into_iter().flat_map(|l| l.entries).collect(),
+    })
 }
 
 /// What the list says about each title with an `IMDb` id, and when it last changed. A
@@ -209,71 +234,103 @@ impl Media {
     }
 }
 
-async fn fetch_list(client: &reqwest::Client, user: &str) -> anyhow::Result<Vec<Entry>> {
-    let mut all = Vec::new();
-    for chunk in 1.. {
-        if chunk > 1 {
-            tokio::time::sleep(REQUEST_GAP).await;
+/// Where lists are read.
+pub struct AniList {
+    client: reqwest::Client,
+    url: String,
+    gap: Duration,
+}
+
+impl Default for AniList {
+    fn default() -> Self {
+        Self {
+            client: crate::http::client(crate::http::SYNC_TIMEOUT),
+            url: ANILIST_URL.into(),
+            gap: REQUEST_GAP,
         }
+    }
+}
+
+impl AniList {
+    /// Ask a stand-in, which needs no gap between requests.
+    #[cfg(test)]
+    #[must_use]
+    pub fn at(url: String) -> Self {
+        Self {
+            url,
+            gap: Duration::ZERO,
+            ..Self::default()
+        }
+    }
+
+    /// Read the list of the member called `name`.
+    ///
+    /// # Errors
+    /// `NoSuchList` if there is none by that name or it is private, else `AnilistDown`.
+    pub async fn read(&self, name: &str, map: &AnimeIdMap) -> Result<ListRead, Problem> {
+        let mut entries = Vec::new();
+        for part in 1.. {
+            let chunk = parse_chunk(&self.ask(name, part).await?)?;
+            entries.extend(chunk.entries);
+            if !chunk.more {
+                return Ok(ListRead {
+                    owner: chunk.owner,
+                    states: states(&entries, map),
+                    ratings: combine(entries, map),
+                });
+            }
+        }
+        Err(Problem::AnilistDown)
+    }
+
+    async fn ask(&self, name: &str, part: i32) -> Result<String, Problem> {
+        GAP.wait(self.gap).await;
         let body = serde_json::json!({
             "query": LIST_QUERY,
-            "variables": { "user": user, "chunk": chunk },
+            "variables": { "user": name, "chunk": part },
         });
-        // Not error_for_status: a private or unknown user is a 404 whose body says so.
-        let resp = client.post(ANILIST_URL).json(&body).send().await?;
-        let (entries, more) = parse_chunk(&resp.text().await?)?;
-        all.extend(entries);
-        if !more {
-            break;
-        }
+        // Not error_for_status: an unknown user is a 404 whose body says so.
+        let answer = async {
+            self.client
+                .post(&self.url)
+                .json(&body)
+                .send()
+                .await?
+                .text()
+                .await
+        };
+        answer.await.map_err(|e: reqwest::Error| {
+            tracing::warn!("AniList did not answer: {e:#}");
+            Problem::AnilistDown
+        })
     }
-    Ok(all)
 }
 
-/// Store what the list says about `user`. Returns how many scores are stored.
-async fn store(
-    pool: &SqlitePool,
-    user: UserId,
-    entries: Vec<Entry>,
-    map: &AnimeIdMap,
-) -> anyhow::Result<usize> {
-    anyhow::ensure!(!entries.is_empty(), "the AniList list is empty");
-    watch_state::replace_anilist(pool, user, &states(&entries, map)).await?;
-    let ratings = combine(entries, map);
-    anyhow::ensure!(!ratings.is_empty(), "the AniList list has no scores");
-    user_data::replace_anilist_ratings(pool, user, &ratings).await
-}
-
-/// Sync the `AniList` list of the member called `list` into `user`'s account.
+/// Why a nightly read of `before` must not replace what is stored.
 ///
-/// Statuses go into `watch_state` and scores into `user_ratings`; titles outside the
-/// catalogue are embedded so For you learns from them. Returns how many scores are stored.
-///
-/// # Errors
-/// Returns an error, leaving what is stored alone, if the list or the id map cannot be
-/// fetched or the list is empty. A list without scores keeps the stored ratings.
-pub async fn sync(
-    pool: &SqlitePool,
-    user: UserId,
-    data_dir: &Path,
-    list: &str,
-    embedder: Option<&dyn Embedder>,
-) -> anyhow::Result<usize> {
-    std::fs::create_dir_all(data_dir)?;
-    let client = crate::http::client(crate::http::SYNC_TIMEOUT);
-    let map = load_map(&client, &data_dir.join("anime-list-full.json")).await?;
-    let stored = store(pool, user, fetch_list(&client, list).await?, &map).await?;
-    if let Some(embedder) = embedder {
-        backfill_rated(pool, embedder).await?;
+/// It is somebody else's list, or it has lost all the statuses or scores that `had` says
+/// there were. A mishap at `AniList` looks the same as a list emptied on purpose, so a
+/// person has to say which it is.
+#[must_use]
+pub fn unexpected(read: &ListRead, before: &Connection, had: (bool, bool)) -> Option<Problem> {
+    let (had_states, had_scores) = had;
+    if before.checked_id.is_some_and(|id| id != read.owner) {
+        Some(Problem::WrongPerson)
+    } else if (had_states || had_scores) && read.states.is_empty() && read.ratings.is_empty() {
+        Some(Problem::EmptyList)
+    } else if had_scores && read.ratings.is_empty() {
+        Some(Problem::NoScores)
+    } else {
+        None
     }
-    Ok(stored)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync::fake_anilist::FakeAniList;
 
-    const LIST: &str = r#"{"data":{"MediaListCollection":{"hasNextChunk":false,"lists":[
+    const LIST: &str = r#"{"data":{"MediaListCollection":{"user":{"id":7},"hasNextChunk":false,"lists":[
       {"entries":[
         {"score":100,"updatedAt":50,"media":{"id":1,"format":"TV","startDate":{"year":2012},"genres":["Action","Drama"],"title":{"english":"Show","romaji":"Shou"}}},
         {"score":70,"updatedAt":90,"media":{"id":2,"format":"TV","startDate":{"year":2014},"genres":["Action"],"title":{"english":"Show 2","romaji":"Shou 2"}}},
@@ -293,8 +350,12 @@ mod tests {
 
     #[test]
     fn seasons_average_and_unscored_or_repeated_entries_do_not_count() {
-        let (entries, more) = parse_chunk(LIST).unwrap();
-        assert!(!more);
+        let Chunk {
+            owner,
+            entries,
+            more,
+        } = parse_chunk(LIST).unwrap();
+        assert_eq!((owner, more), (7, false));
         let title = |title: &str, year, kind, genres: &str| RatedTitle {
             title: title.into(),
             year,
@@ -334,10 +395,10 @@ mod tests {
             })
             .collect();
         let body = format!(
-            r#"{{"data":{{"MediaListCollection":{{"lists":[{{"entries":[{}]}}]}}}}}}"#,
+            r#"{{"data":{{"MediaListCollection":{{"user":{{"id":7}},"lists":[{{"entries":[{}]}}]}}}}}}"#,
             list.join(",")
         );
-        states(&parse_chunk(&body).unwrap().0, &map())
+        states(&parse_chunk(&body).unwrap().entries, &map())
     }
 
     #[test]
@@ -365,46 +426,117 @@ mod tests {
         assert_eq!(states_of(&no_imdb), vec![]);
     }
 
-    #[tokio::test]
-    async fn storing_a_list_keeps_both_statuses_and_scores() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("test.db");
-        let url = format!("sqlite:{}", db.to_string_lossy().replace('\\', "/"));
-        let pool = crate::db::init_pool(&url).await.unwrap();
-        let list = LIST.replacen(r#"{"score":100"#, r#"{"status":"CURRENT","score":100"#, 1);
-        let (entries, _) = parse_chunk(&list).unwrap();
-        // Somebody other than the owner, who must get none of it.
-        let user = UserId(2);
-        sqlx::query("INSERT INTO users (id, is_admin, must_change) VALUES (2, 0, 0)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        assert_eq!(store(&pool, user, entries, &map()).await.unwrap(), 2);
-        let all = watch_state::load(&pool, user, None).await.unwrap();
-        let owners = watch_state::load(&pool, UserId::OWNER, None).await.unwrap();
-        assert!(owners.is_empty(), "{owners:?}");
-        // Scored, but one season is still being watched.
-        assert_eq!(all["tt1"].status, crate::models::WatchStatus::InProgress);
-
-        // An empty answer leaves everything alone.
-        assert!(store(&pool, user, vec![], &map()).await.is_err());
-        let after = watch_state::load(&pool, user, None).await.unwrap();
-        assert_eq!(after, all);
-    }
-
     #[test]
     fn the_lowest_scores_stay_on_cues_scale() {
-        let (mut entries, _) = parse_chunk(LIST).unwrap();
+        let mut entries = parse_chunk(LIST).unwrap().entries;
         entries.truncate(1);
         entries[0].score = 3.0;
         assert_eq!(combine(entries, &map())[0].rating, 1);
     }
 
     #[test]
-    fn an_error_or_private_list_is_an_error_not_an_empty_list() {
-        let body = r#"{"errors":[{"message":"Private User","status":404}],"data":{"MediaListCollection":null}}"#;
-        let err = parse_chunk(body).unwrap_err().to_string();
-        assert!(err.contains("Private User"), "{err}");
-        assert!(parse_chunk("<html>").is_err());
+    fn an_answer_without_a_list_is_a_problem_and_not_an_empty_list() {
+        let refused = |message: &str, status: i64| {
+            format!(
+                r#"{{"errors":[{{"message":"{message}","status":{status}}}],
+                    "data":{{"MediaListCollection":null}}}}"#
+            )
+        };
+        for (body, problem) in [
+            (refused("User not found", 404), Problem::NoSuchList),
+            (refused("Private User", 403), Problem::NoSuchList),
+            // What AniList says while it is switched off.
+            (
+                refused("The API has been temporarily disabled", 403),
+                Problem::AnilistDown,
+            ),
+            (refused("Too Many Requests.", 429), Problem::AnilistDown),
+            ("<html>".into(), Problem::AnilistDown),
+            (r#"{"data":null}"#.into(), Problem::AnilistDown),
+            // A list that does not say whose it is.
+            (
+                r#"{"data":{"MediaListCollection":{"lists":[]}}}"#.into(),
+                Problem::AnilistDown,
+            ),
+        ] {
+            assert_eq!(parse_chunk(&body).err(), Some(problem), "{body}");
+        }
+    }
+
+    #[actix_web::test]
+    async fn a_list_is_read_in_full_and_says_whose_it_is() {
+        let fake = FakeAniList::start();
+        fake.set(|s| {
+            let chunks = vec![vec![(1, "COMPLETED", 80)], vec![(4, "CURRENT", 0)]];
+            s.by_name.insert("ana", (7, chunks));
+        });
+        let anilist = AniList::at(fake.url.clone());
+        let read = anilist.read("ana", &map()).await.unwrap();
+        assert_eq!(read.owner, 7);
+        assert_eq!(read.states, [("tt1".to_string(), Mark::Watched, 50)]);
+        assert_eq!((read.ratings.len(), read.ratings[0].rating), (1, 8));
+        fake.set(|s| assert_eq!(s.asked, [("ana".into(), 1), ("ana".into(), 2)]));
+
+        let nobody = anilist.read("bob", &map()).await;
+        assert_eq!(nobody, Err(Problem::NoSuchList));
+        for broken in [(500, "oops"), (200, "<html>")] {
+            fake.set(|s| s.broken = Some(broken));
+            let read = anilist.read("ana", &map()).await;
+            assert_eq!(read, Err(Problem::AnilistDown), "{broken:?}");
+        }
+        let nowhere = AniList::at("http://127.0.0.1:1/".into());
+        assert_eq!(nowhere.read("ana", &map()).await, Err(Problem::AnilistDown));
+    }
+
+    #[test]
+    fn a_list_that_lost_everything_is_not_believed() {
+        let read = |owner, states: usize, ratings: usize| {
+            let mut entries = parse_chunk(LIST).unwrap().entries;
+            entries.truncate(1);
+            ListRead {
+                owner,
+                states: vec![("tt1".to_string(), Mark::Watched, 5); states],
+                ratings: combine(entries, &map()).into_iter().take(ratings).collect(),
+            }
+        };
+        let known = |checked_id| Connection {
+            user: crate::db::users::UserId(2),
+            source: crate::db::connections::Source::Anilist,
+            account: "bo".into(),
+            label: "bo".into(),
+            checked_id,
+            libraries: None,
+            read_at: None,
+            error: None,
+            failing_since: None,
+        };
+        let both = (true, true);
+        let none = (false, false);
+        for (read, checked, had, expected) in [
+            (read(7, 1, 1), Some(7), both, None),
+            (read(8, 1, 1), Some(7), both, Some(Problem::WrongPerson)),
+            (read(8, 1, 1), None, both, None),
+            (read(7, 0, 0), Some(7), both, Some(Problem::EmptyList)),
+            (
+                read(7, 0, 0),
+                Some(7),
+                (true, false),
+                Some(Problem::EmptyList),
+            ),
+            (
+                read(7, 0, 0),
+                Some(7),
+                (false, true),
+                Some(Problem::EmptyList),
+            ),
+            (read(7, 0, 0), Some(7), none, None),
+            (read(7, 1, 0), Some(7), both, Some(Problem::NoScores)),
+            (read(7, 1, 0), Some(7), (true, false), None),
+            // Scores alone: anime without an IMDb id have no status in cue.
+            (read(7, 0, 1), Some(7), both, None),
+        ] {
+            let found = unexpected(&read, &known(checked), had);
+            assert_eq!(found, expected, "{read:?} {checked:?} {had:?}");
+        }
     }
 }

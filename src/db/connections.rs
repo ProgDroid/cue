@@ -6,6 +6,7 @@
 
 use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
 
+use super::app_meta;
 use super::user_data::replace_anilist_ratings_in;
 use super::users::UserId;
 use super::watch_state::{replace_anilist_in, replace_plex_in, Mark};
@@ -178,6 +179,127 @@ pub async fn of(
         .bind(source)
         .fetch_optional(pool)
         .await?)
+}
+
+/// Whose the server's own Plex token is, as far as cue knows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenOwner {
+    /// plex.tv has never said, so account 1 is fed as it was before anybody could connect.
+    NeverAsked,
+    /// The token with this hash belongs to the main profile, and has been checked.
+    Known { hash: String, id: String },
+    /// The token was replaced and plex.tv has not said whose the new one is. The hash is
+    /// the old one's.
+    Unsure { hash: String },
+}
+
+const TOKEN_HASH: &str = "plex.token_hash";
+const TOKEN_ID: &str = "plex.token_id";
+/// Stored as the id while it is not known. No connection has it, so nobody is fed.
+const NOBODY: &str = "?";
+
+/// Whose the server's own Plex token is.
+///
+/// # Errors
+/// Returns an error if a query fails.
+pub async fn token_owner(pool: &SqlitePool) -> anyhow::Result<TokenOwner> {
+    let hash = app_meta::get(pool, TOKEN_HASH).await?;
+    let id = app_meta::get(pool, TOKEN_ID).await?;
+    Ok(match (hash, id) {
+        (Some(hash), Some(id)) if id != NOBODY => TokenOwner::Known { hash, id },
+        (Some(hash), _) => TokenOwner::Unsure { hash },
+        (None, _) => TokenOwner::NeverAsked,
+    })
+}
+
+/// Remember whose the server's token is, and give the person who had "the main profile"
+/// its id.
+///
+/// # Errors
+/// Returns an error if a query fails (nothing changes then).
+pub async fn set_token_owner(
+    pool: &SqlitePool,
+    hash: &str,
+    id: &str,
+    name: &str,
+) -> anyhow::Result<()> {
+    let mut tx = begin(pool).await?;
+    for (key, value) in [(TOKEN_HASH, hash), (TOKEN_ID, id)] {
+        app_meta::set_in(&mut tx, key, value).await?;
+    }
+    sqlx::query(
+        "UPDATE connections SET account = ?1, label = ?2
+         WHERE source = 'plex' AND account = '' AND NOT EXISTS (
+             SELECT 1 FROM connections WHERE source = 'plex' AND account = ?1)",
+    )
+    .bind(id)
+    .bind(name)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Feed nobody from the server's token until it is known whose it is.
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn doubt_token_owner(pool: &SqlitePool) -> anyhow::Result<()> {
+    app_meta::set(pool, TOKEN_ID, NOBODY).await
+}
+
+/// Whoever is fed by the server's own Plex token, whose plays come with the catalogue.
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn main_person(pool: &SqlitePool) -> anyhow::Result<Option<Connection>> {
+    let sql = sqlx::AssertSqlSafe(format!(
+        "{COLUMNS} WHERE source = 'plex'
+             AND account = COALESCE((SELECT value FROM app_meta WHERE key = ?), '')"
+    ));
+    Ok(sqlx::query_as(sql)
+        .bind(TOKEN_ID)
+        .fetch_optional(pool)
+        .await?)
+}
+
+/// Whether `AniList` has given `user` any statuses, and any scores.
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn anilist_rows(pool: &SqlitePool, user: UserId) -> anyhow::Result<(bool, bool)> {
+    Ok(sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM watch_state WHERE user_id = ?1 AND source = 'anilist'),
+                EXISTS(SELECT 1 FROM user_ratings WHERE user_id = ?1 AND source = 'anilist')",
+    )
+    .bind(user)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Connect account 1 to the `AniList` name from the server's settings, once per database
+/// and only if it has none. Returns whether it did.
+///
+/// # Errors
+/// Returns an error if a query fails (nothing changes then).
+pub async fn adopt_anilist_name(pool: &SqlitePool, name: &str) -> anyhow::Result<bool> {
+    const MOVED: &str = "anilist.moved";
+    if app_meta::get(pool, MOVED).await?.is_some() {
+        return Ok(false);
+    }
+    let mut tx = begin(pool).await?;
+    let done = sqlx::query(
+        "INSERT INTO connections (user_id, source, account, label)
+         SELECT id, 'anilist', ?1, ?1 FROM users WHERE id = ?2
+         ON CONFLICT(user_id, source) DO NOTHING",
+    )
+    .bind(name)
+    .bind(UserId::OWNER)
+    .execute(&mut *tx)
+    .await?;
+    app_meta::set_in(&mut tx, MOVED, "1").await?;
+    tx.commit().await?;
+    Ok(done.rows_affected() > 0)
 }
 
 /// Note a good read, if `c` is still as it was when the read began.
@@ -791,6 +913,27 @@ mod tests {
         assert!(matches!(refused, Err(ConnectError::NoSuchUser)));
         let refused = connect_anilist(&pool, nobody, "z", &list(9, &[]), 100).await;
         assert!(matches!(refused, Err(ConnectError::NoSuchUser)));
+    }
+
+    #[tokio::test]
+    async fn what_a_list_has_given_is_told_apart() {
+        let (pool, _dir) = two_people().await;
+        // What is not from B's list: A's list, and B's other rows.
+        connect_anilist(&pool, A, "ana", &list(9, &[("tt1", 8)]), 100)
+            .await
+            .unwrap();
+        set_manual(&pool, B, "tt1", WatchStatus::Watched)
+            .await
+            .unwrap();
+        set_rating(&pool, B, "tt1", 9).await.unwrap();
+        assert_eq!(anilist_rows(&pool, B).await.unwrap(), (false, false));
+        assert_eq!(anilist_rows(&pool, A).await.unwrap(), (true, true));
+        let mut unscored = list(9, &[("tt2", 8)]);
+        unscored.ratings.clear();
+        connect_anilist(&pool, B, "bo", &unscored, 100)
+            .await
+            .unwrap();
+        assert_eq!(anilist_rows(&pool, B).await.unwrap(), (true, false));
     }
 
     #[tokio::test]

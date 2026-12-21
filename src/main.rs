@@ -119,12 +119,26 @@ async fn main() -> std::io::Result<()> {
             pool.clone(),
         )));
     }
+    let plex_home = cfg
+        .plex_url
+        .clone()
+        .zip(cfg.plex_token.clone())
+        .map(|(url, token)| cue::sync::plex_home::PlexHome::new(url, token));
+    let people = Arc::new(cue::sync::people::People::new(
+        pool.clone(),
+        cfg.data_dir(),
+        plex_home,
+        embedder.clone(),
+    ));
+    people
+        .move_anilist_name(cfg.anilist_username.as_deref())
+        .await;
     let runner = cue::sync::SyncRunner::new(
         pool.clone(),
         sources,
         embedder,
         Some(cfg.data_dir()),
-        cfg.anilist_username.clone(),
+        Some(Arc::clone(&people)),
         Some(Arc::clone(&for_you)),
     );
 

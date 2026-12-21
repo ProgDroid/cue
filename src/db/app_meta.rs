@@ -1,7 +1,7 @@
 //! Tiny key/value store for server-global, runtime-discovered singletons
 //! (currently just the Plex `machineIdentifier` used to build watch links).
 
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 
 /// Read one value by key, or `None` if absent.
 ///
@@ -20,13 +20,21 @@ pub async fn get(pool: &SqlitePool, key: &str) -> anyhow::Result<Option<String>>
 /// # Errors
 /// Returns an error if the write fails.
 pub async fn set(pool: &SqlitePool, key: &str, value: &str) -> anyhow::Result<()> {
+    set_in(&mut *pool.acquire().await?, key, value).await
+}
+
+/// The same inside a transaction.
+///
+/// # Errors
+/// Returns an error if the write fails.
+pub async fn set_in(conn: &mut SqliteConnection, key: &str, value: &str) -> anyhow::Result<()> {
     sqlx::query(
         "INSERT INTO app_meta (key, value) VALUES (?, ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     )
     .bind(key)
     .bind(value)
-    .execute(pool)
+    .execute(conn)
     .await?;
     Ok(())
 }
