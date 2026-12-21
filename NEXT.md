@@ -2,12 +2,11 @@
 
 ## Where we are
 cue now has accounts. Each person signs in with their own name and password, and has their own
-ratings, statuses, New episodes badges and "For you". It is on GitHub and in the published image,
-but not on your server until you pull it.
+ratings, statuses, New episodes badges and "For you". It is on your server, and you confirmed that
+your ratings, statuses and "For you" came through the update unchanged.
 
-**Before you pull: copy the database.** This update changes it, and the old version cannot open it
-afterwards, so the copy is the only way back. Then open cue and create your account straight away:
-until you do, whoever opens it first could. Your account gets everything already there.
+**If you copied the database before updating, keep the copy** until the nightly sync has run once or
+twice without trouble. The old version cannot open the updated one, so the copy is the only way back.
 
 Also in this update, from earlier the same day: every request to an outside service has a time
 limit, so a stalled one can no longer hang the nightly sync, and each sync reads your Plex library
@@ -32,7 +31,6 @@ Rating something counts as Watched. Plex and your AniList list set the status to
 newest of those and your own choice wins. "To watch" hides what you are done with.
 
 ## Try this
-- Create your account, then check that your ratings, statuses and "For you" are as they were.
 - In Settings, add the second person with a first password. They sign in on their own device, choose
   their own password, and start with nothing rated or watched.
 - Rate the same title differently on both accounts: each should keep their own.
@@ -72,7 +70,7 @@ newest of those and your own choice wins. "To watch" hides what you are done wit
   a desktop.
 
 ## Tell me if
-- Anything about your own ratings, statuses, badges or "For you" changed with the update.
+- After the first nightly sync with accounts, a Plex play or an AniList rating of yours is missing.
 - Either of you ever sees something that belongs to the other.
 - You are asked to sign in again when you should not be.
 - The Apothecary Diaries gets a badge in the next few days. You finished it, so it should not.
@@ -95,6 +93,7 @@ newest of those and your own choice wins. "To watch" hides what you are done wit
   streaming-catalogue cache, 4-15 s). Harmless at 4 am.
 
 ## Feedback log
+- 2026-12-21: accounts are on the server. Ratings, statuses and "For you" look the same as before.
 - 2026-12-21: "last change was fine, 'For you' was fast". The first page load with Trending is a
   little slower, under 2 seconds, "wasn't that slow".
 - 2026-12-20: "last change was fine", and the faster "For you" deployed the same day.
