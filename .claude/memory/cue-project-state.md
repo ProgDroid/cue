@@ -13,6 +13,7 @@ Bead `cue-eel.20` (closed); design `docs/superpowers/specs/2026-12-21-cue-own-pl
 
 - **How it reads:** the server's one `PLEX_TOKEN` switches to a Plex Home profile each time; no key per person is stored. Tried on the user's real Plex with the final code before merging.
 - **The second person here has no Plex profile yet (2026-12-21).** The two other profiles in the Plex Home are not theirs; the agent had assumed so, and the design and both plan reviews repeated it until corrected. Do not judge usefulness or test data by those profiles.
+- **What the reviews taught:** after about 150 deliberate breakages of the code, the final reviewer's most serious finds were in the words: a README backup command that would restore an older copy, a message promising a retry that never comes, advice only an admin can follow. Have a final reviewer follow every README step and act on every message.
 - **He chose the full build** over the reviewer's Plex-only version, although nobody in his home needs all of it yet: he wants cue to suit other hosts too.
 - **Migration 0016 is one way:** he has to copy the database into a NEW folder first (see [[cue-ship-check-measure]]).
 - **Left of accounts:** stage 3 `cue-eel.21` (separate Plex accounts, Sign in with Plex), PIN profiles `cue-eel.23`, phone layout `cue-eel.19`.
@@ -41,7 +42,7 @@ Bead `cue-687` (closed); design and the user's rulings in `docs/superpowers/spec
 How to ship, check the server, test upgrades and measure ranking: [[cue-ship-check-measure]].
 
 - **For you** learns from every rating: catalogue titles plus `rated_titles` (migration 0012, filled by the IMDb import and the AniList sync), which are never recommended. 25% of the ranking is the public score, AniList included (`FOR_YOU_SCORE_SHARE`). The user is happy with it as it is.
-- **The user's own AniList scores** sync every run (`ANILIST_USERNAME`, migration 0013, `user_ratings.source = 'anilist'`): no login unless the profile is private, seasons averaged, cue/IMDb ratings win. "AniList ratings" from the user can mean his own or the public ones: this session built the wrong one first, so check.
+- **The user's own AniList scores** sync every run (the name is entered in Settings since 2026-12-21, `ANILIST_USERNAME` is read once; migration 0013, `user_ratings.source = 'anilist'`): no login unless the profile is private, seasons averaged, cue/IMDb ratings win. "AniList ratings" from the user can mean his own or the public ones: this session built the wrong one first, so check.
 - **IMDb:** no API for personal ratings and scraping is forbidden; re-export is the only route.
 - **Scores:** a source's 0 means unscored and is dropped in `merge`. AniList public scores are stored 0-10 and refresh weekly.
 - Also shipped: 32 RUSTSEC advisories cleared (actix-files 0.7, sqlx 0.9), Rust pinned in three places, compressed responses, Plex art resized by Plex's transcoder.
