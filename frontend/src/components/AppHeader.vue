@@ -27,9 +27,10 @@
     <button
       type="button"
       class="avatar"
-      :aria-label="`Open settings: ${session.name}`"
+      :aria-label="`Open settings: ${session.name}${session.attention ? '. Something there needs your attention' : ''}`"
+      :title="session.attention ? 'Plex or AniList has not been read for days. See Settings.' : undefined"
       @click="$router.push('/settings')"
-    >{{ initial }}</button>
+    >{{ initial }}<span v-if="session.attention" class="avatar__mark" data-test="attention" aria-hidden="true"></span></button>
   </header>
 </template>
 
@@ -179,5 +180,17 @@ watch(() => store.query, (v) => { if (v !== query.value) query.value = v })
   cursor: pointer;
   appearance: none;
   padding: 0;
+  position: relative;
+}
+
+.avatar__mark {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--text-danger, #f5a3a3);
+  border: 2px solid var(--bg-app, #0b0c0f);
 }
 </style>

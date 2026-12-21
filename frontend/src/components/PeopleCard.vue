@@ -7,7 +7,7 @@
           <span class="people__name">{{ p.name }}</span>
           <span v-if="p.admin" class="people__tag">admin</span>
           <span v-if="p.name === session.name" class="people__tag">you</span>
-          <!-- Nothing on one's own row: somebody else demotes or removes you, and your
+          <!-- None of these on one's own row: somebody else demotes or removes you, and your
                own password is changed with the current one. -->
           <div v-else class="acct__actions people__actions">
             <button type="button" data-test="reset" :disabled="busy" @click="openReset(p.id)">Reset password</button>
@@ -17,6 +17,10 @@
             <button type="button" data-test="remove" :disabled="busy" @click="remove(p)">Remove</button>
           </div>
         </div>
+        <PlexLink :person="p" :people="people" :available="plexAvailable" @changed="sourceChanged(p)" />
+        <p v-if="p.anilist?.error" class="acct__note people__anilist" :data-test="`anilist-${p.id}`">
+          Their AniList list could not be read last time. Under Settings, their own account says why.
+        </p>
         <form v-if="resetting === p.id" class="people__reset" data-test="reset-form" @submit.prevent="reset(p)">
           <label>
             New first password for {{ p.name }}
@@ -52,6 +56,11 @@ import { onMounted, ref } from 'vue'
 import { addPerson, getPeople, removePerson, resetPassword, setAdmin, type Person } from '@/api/users'
 import { passwordProblem } from '@/passwords'
 import { useSession } from '@/stores/session'
+import PlexLink from './PlexLink.vue'
+
+defineProps<{ plexAvailable: boolean }>()
+/** Somebody's Plex came or went; whether it was one's own. */
+const emit = defineEmits<{ changed: [own: boolean] }>()
 
 const session = useSession()
 const people = ref<Person[]>([])
@@ -120,7 +129,18 @@ async function remove(p: Person): Promise<void> {
   })
 }
 
-onMounted(() => attempt(() => Promise.resolve('')))
+/** Show the list as it is now. */
+async function refresh(): Promise<void> {
+  await attempt(() => Promise.resolve(''))
+}
+
+async function sourceChanged(p: Person): Promise<void> {
+  emit('changed', p.name === session.name)
+  await refresh()
+}
+
+defineExpose({ refresh })
+onMounted(refresh)
 </script>
 
 <style src="../design/account-cards.css"></style>
@@ -131,4 +151,5 @@ onMounted(() => attempt(() => Promise.resolve('')))
 .people__tag { padding: 1px 7px; font-size: 11.5px; color: var(--text-tertiary); border: 1px solid var(--border-strong); border-radius: var(--r-pill); }
 .people__actions { margin-left: auto; }
 .people__reset { margin-top: 10px; }
+.people__anilist { margin-top: 8px; }
 </style>

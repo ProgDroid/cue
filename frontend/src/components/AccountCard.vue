@@ -18,6 +18,10 @@
       <div class="acct__actions"><button type="submit" :disabled="busy">Change password</button></div>
     </form>
     <hr />
+    <template v-if="links">
+      <OwnSources :links="links" :admin="session.admin" @changed="emit('changed')" />
+      <hr />
+    </template>
     <div class="acct__actions">
       <button type="button" data-test="sign-out" :disabled="busy" @click="leave(false)">Sign out</button>
       <button type="button" data-test="sign-out-everywhere" :disabled="busy" @click="leave(true)">
@@ -35,6 +39,12 @@ import { changePassword, signOut } from '@/api/session'
 import { reloadPage } from '@/page'
 import { passwordProblem } from '@/passwords'
 import { useSession } from '@/stores/session'
+import type { Connections } from '@/api/connections'
+import OwnSources from './OwnSources.vue'
+
+defineProps<{ links: Connections | null }>()
+/** One's own Plex or AniList came or went. */
+const emit = defineEmits<{ changed: [] }>()
 
 const session = useSession()
 const current = ref('')

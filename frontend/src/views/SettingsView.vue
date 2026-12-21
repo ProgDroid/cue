@@ -59,8 +59,11 @@
     <p v-if="error" class="settings__error">{{ error }}</p>
 
     <div class="settings__accounts">
-      <AccountCard />
-      <PeopleCard v-if="session.admin" />
+      <AccountCard :links="links" @changed="ownChanged" />
+      <PeopleCard
+        v-if="session.admin" ref="peopleCard" :plex-available="links?.plexAvailable ?? false"
+        @changed="plexChanged"
+      />
     </div>
   </section>
 </template>
@@ -75,8 +78,11 @@ import { useCatalogueStore } from '@/stores/catalogue'
 import { useSession } from '@/stores/session'
 import AccountCard from '@/components/AccountCard.vue'
 import PeopleCard from '@/components/PeopleCard.vue'
+import { getConnections, type Connections } from '@/api/connections'
 
 const session = useSession()
+const links = ref<Connections | null>(null)
+const peopleCard = ref<InstanceType<typeof PeopleCard> | null>(null)
 const status = ref<SyncStatus | null>(null)
 const busy = ref(false)
 const message = ref('')
@@ -115,6 +121,28 @@ const motnLine = computed(() => {
 // "1 rating" / "2 ratings" — naive English pluralization for the import summary.
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
+async function loadLinks(): Promise<void> {
+  try {
+    links.value = await getConnections()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'failed to load your connections'
+  }
+}
+
+/** One's own statuses are different now, wherever they are shown. */
+async function showOwnChange(): Promise<void> {
+  await Promise.all([loadLinks(), session.check(), useCatalogueStore().load()])
+}
+
+async function ownChanged(): Promise<void> {
+  await Promise.all([showOwnChange(), peopleCard.value?.refresh()])
+}
+
+/** From the people list, which shows the change itself. */
+async function plexChanged(own: boolean): Promise<void> {
+  if (own) await showOwnChange()
+}
+
 async function refresh() {
   try {
     const wasRunning = busy.value
@@ -128,7 +156,7 @@ async function refresh() {
     // newly-synced titles and imported watched flags surface without a reload.
     // Store accessed lazily so non-Pinia test mounts are unaffected.
     if (wasRunning && !status.value.running) {
-      await useCatalogueStore().load()
+      await ownChanged()
     }
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'failed to load status'
@@ -174,7 +202,7 @@ async function onImportFile(e: Event) {
   }
 }
 
-onMounted(refresh)
+onMounted(() => { void refresh(); void loadLinks() })
 onUnmounted(() => { if (poll) clearInterval(poll) })
 </script>
 

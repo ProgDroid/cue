@@ -10,9 +10,34 @@ const MESSAGES: Record<string, string> = {
   already_set_up: 'The first account has already been created. Sign in instead.',
   name_taken: 'Somebody already has that name.',
   last_admin: 'There has to be at least one admin.',
-  feeds_account: "This account receives the server's Plex and AniList data, so it can't be removed yet.",
   not_found: 'That account no longer exists.',
   admin_only: 'Only an admin can do that.',
+  token_refused: "The server's Plex token (PLEX_TOKEN) no longer works. Whoever runs the server has to set a new one.",
+  plex_tv: 'plex.tv did not answer, so nothing has changed. cue tries again every night.',
+  plex_server: 'The Plex server did not answer, so nothing has changed. cue tries again every night.',
+  open_server: 'The Plex server lets anybody on the network in without signing in, so cue cannot tell profiles apart. '
+    + 'In Plex, under Settings > Network, empty the list of addresses allowed without auth.',
+  wrong_person: 'The answer was about somebody else, so nothing was stored. Check the name or profile, and connect it again.',
+  profile_gone: 'That profile is no longer in the Plex Home. Choose another one, or disconnect.',
+  has_pin: 'That profile has a PIN, which cue cannot use yet.',
+  not_shared: 'That profile has no access to the Plex server. Share the libraries with it in Plex.',
+  no_libraries: 'That profile sees no film or show library on the Plex server.',
+  library_missing: 'A Plex library that was there before is missing, so cue kept what it had. If that is right, press Read again.',
+  anilist_down: 'AniList did not answer, so nothing has changed. cue tries again every night.',
+  id_map_down: 'The list that matches anime to titles could not be fetched, so nothing has changed. cue tries again every night.',
+  no_such_list: 'AniList has no public list by that name. Check the name, and that the profile is not private.',
+  empty_list: 'The AniList list is empty now, so cue kept what it had. If that is right, press Save.',
+  no_scores: 'The AniList list has no scores any more, so cue kept what it had. If that is right, press Save.',
+  too_slow: 'Reading took too long, so nothing has changed. Try again later.',
+  profile_taken: 'Another account has that profile.',
+  not_connected: 'There is nothing to read again. Choose a profile first.',
+  plex_not_set_up: 'Plex is not set up on this server.',
+}
+
+/** What a code from the server means. Reading Plex again takes an admin. */
+export function explain(code: string, admin = true): string {
+  const text = MESSAGES[code] ?? 'The last read failed. cue tries again every night.'
+  return admin ? text : text.replace('press Read again', 'ask an admin to press Read again')
 }
 
 /** A refusal from the server: `code` for the program, `message` for the person. */

@@ -1,9 +1,12 @@
+import type { Link } from './connections'
 import { apiError, apiFetch } from './http'
 
 export interface Person {
   id: number
   name: string
   admin: boolean
+  plex?: Link | null
+  anilist?: Link | null
 }
 
 async function send(method: string, path: string, body?: unknown): Promise<Response> {

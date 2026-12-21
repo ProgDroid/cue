@@ -14,6 +14,8 @@ const STATUS = {
   running: false, lastRun: null, sources: [], motn: null,
   catalogue: { titles: 1, movies: 1, series: 0, embedded: 1 },
 }
+/** No Plex on this server; SettingsSources.test.ts has one. */
+const NO_LINKS = { plexAvailable: false, plex: null, anilist: null }
 const ANA = { id: 1, name: 'Ana', admin: true }
 const BO = { id: 2, name: 'Bo', admin: false }
 
@@ -52,6 +54,7 @@ beforeEach(() => {
     const method = init?.method ?? 'GET'
     calls.push({ call: `${method} ${path}`, body: init?.body ? JSON.parse(init.body as string) : undefined })
     if (path === '/api/sync/status') return new Response(JSON.stringify(STATUS))
+    if (path === '/api/connections') return new Response(JSON.stringify(NO_LINKS))
     if (method === 'GET' && path === '/api/users') return new Response(JSON.stringify(people))
     if (refusal) return new Response(JSON.stringify({ error: refusal.error }), { status: refusal.status })
     return new Response(null, { status: 204 })
@@ -68,7 +71,7 @@ describe('somebody who is not an admin', () => {
     const w = await open(false)
     expect(w.find('[data-test="add-person"]').exists()).toBe(false)
     expect(w.find('[data-test="sync-now"]').exists()).toBe(false)
-    expect(fetched.mock.calls.map(([path]) => path)).toEqual(['/api/sync/status'])
+    expect(fetched.mock.calls.map(([path]) => path)).toEqual(['/api/sync/status', '/api/connections'])
     expect(w.find('[data-test="change-password"]').exists()).toBe(true)
     expect(w.find('[data-test="imdb-file"]').exists()).toBe(true)
   })
@@ -178,7 +181,6 @@ describe('the people list, for an admin', () => {
   it.each([
     ['name_taken', 'Somebody already has that name.'],
     ['last_admin', 'There has to be at least one admin.'],
-    ['feeds_account', "This account receives the server's Plex and AniList data, so it can't be removed yet."],
   ])('explains %s', async (error, message) => {
     const w = await open(true)
     vi.spyOn(window, 'confirm').mockReturnValue(true)

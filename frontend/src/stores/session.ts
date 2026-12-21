@@ -11,6 +11,8 @@ export const useSession = defineStore('session', () => {
   const state = ref<SessionState>('loading')
   const name = ref('')
   const admin = ref(false)
+  /** Their Plex or AniList has been failing for days: point at Settings. */
+  const attention = ref(false)
   let id: number | null = null
   let ending = false
 
@@ -23,6 +25,7 @@ export const useSession = defineStore('session', () => {
       if ('name' in s) {
         name.value = s.name
         admin.value = s.admin
+        attention.value = s.attention
       }
       state.value = s.state
     } catch {
@@ -48,7 +51,8 @@ export const useSession = defineStore('session', () => {
       return // The next call will tell.
     }
     if (now.state !== state.value || ('id' in now ? now.id : null) !== id) ended()
+    else if ('attention' in now) attention.value = now.attention
   }
 
-  return { state, name, admin, load, check, ended }
+  return { state, name, admin, attention, load, check, ended }
 })

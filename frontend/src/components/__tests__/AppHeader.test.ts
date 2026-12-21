@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import AppHeader from '../AppHeader.vue'
 import { useCatalogueStore } from '@/stores/catalogue'
+import { useSession } from '@/stores/session'
 
 beforeEach(() => setActivePinia(createPinia()))
 afterEach(() => vi.useRealTimers())
@@ -20,6 +21,18 @@ describe('AppHeader', () => {
   it('renders the wordmark', () => {
     const w = mount(AppHeader)
     expect(w.text()).toContain('cue')
+  })
+
+  it('marks the avatar when something of yours has failed for days', async () => {
+    const session = useSession()
+    session.$patch({ name: 'Ana', attention: false })
+    const w = mount(AppHeader)
+    expect(w.find('[data-test="attention"]').exists()).toBe(false)
+    expect(w.get('.avatar').attributes('aria-label')).toBe('Open settings: Ana')
+    session.attention = true
+    await w.vm.$nextTick()
+    expect(w.find('[data-test="attention"]').exists()).toBe(true)
+    expect(w.get('.avatar').attributes('aria-label')).toContain('needs your attention')
   })
 
   it('debounces search input into the store (no call until the delay)', async () => {

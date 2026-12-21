@@ -7,7 +7,12 @@ import { useSession } from '@/stores/session'
 import * as userDataApi from '@/api/userData'
 
 // The account cards have their own tests, and would ask the server for the people.
-const stubs = { RouterLink: true, AccountCard: true, PeopleCard: true }
+const refreshPeople = vi.fn()
+const stubs = {
+  RouterLink: true,
+  AccountCard: true,
+  PeopleCard: { template: '<div />', methods: { refresh: refreshPeople } },
+}
 
 beforeEach(() => {
   setActivePinia(createPinia())
@@ -61,11 +66,18 @@ describe('SettingsView', () => {
     // onMounted: not running (busy=false). Click Sync → onSync sets busy=true,
     // POSTs, then calls refresh(). refresh() sees wasRunning=true, status=done
     // (running:false) → triggers load().
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve(notRunningStatus) }) // onMounted GET
-      .mockResolvedValueOnce({ status: 202, ok: true })                                    // POST /api/sync
-      .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve(doneStatus) })        // refresh GET
-    vi.stubGlobal('fetch', fetchMock)
+    let started = false
+    const asked: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+      asked.push(path)
+      if (init?.method === 'POST') {
+        started = true
+        return { status: 202, ok: true }
+      }
+      const answer = path === '/api/sync/status' ? (started ? doneStatus : notRunningStatus)
+        : { plexAvailable: true, plex: null, anilist: null }
+      return { ok: true, json: () => Promise.resolve(answer) }
+    }))
 
     const pinia = createPinia()
     setActivePinia(pinia)
@@ -81,6 +93,9 @@ describe('SettingsView', () => {
     await wrapper.find('[data-test="sync-now"]').trigger('click')
     await flushPromises() // onSync: busy=true → POST → refresh(wasRunning=true, done) → load()
     expect(loadSpy).toHaveBeenCalledTimes(1)
+    // The sync also read everybody's Plex and AniList.
+    expect(asked.filter((path) => path === '/api/connections')).toHaveLength(2)
+    expect(refreshPeople).toHaveBeenCalledTimes(1)
   })
 
   it('imports a ratings file and re-fetches the catalogue', async () => {

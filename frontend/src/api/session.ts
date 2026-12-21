@@ -2,7 +2,7 @@ import { apiError, apiFetch } from './http'
 
 /** Where this browser stands with the server. */
 export type Session =
-  | { state: 'in' | 'mustChange'; id: number; name: string; admin: boolean }
+  | { state: 'in' | 'mustChange'; id: number; name: string; admin: boolean; attention: boolean }
   | { state: 'setup' | 'signedOut' }
 
 const json = (method: string, body: unknown): RequestInit => ({
@@ -22,6 +22,8 @@ export async function getSession(): Promise<Session> {
     id: body.id,
     name: body.name,
     admin: body.admin === true,
+    // Their Plex or AniList has not been read for days.
+    attention: body.attention === true,
   }
 }
 
