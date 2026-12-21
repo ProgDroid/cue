@@ -1,10 +1,18 @@
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import SettingsView from './SettingsView.vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { useCatalogueStore } from '@/stores/catalogue'
+import { useSession } from '@/stores/session'
 import * as userDataApi from '@/api/userData'
 
+// The account cards have their own tests, and would ask the server for the people.
+const stubs = { RouterLink: true, AccountCard: true, PeopleCard: true }
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  useSession().admin = true
+})
 afterEach(() => vi.restoreAllMocks())
 
 const status = {
@@ -17,7 +25,7 @@ const status = {
 describe('SettingsView', () => {
   it('renders catalogue stats from the status endpoint', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve(status) }))
-    const wrapper = mount(SettingsView, { global: { stubs: { RouterLink: true } } })
+    const wrapper = mount(SettingsView, { global: { stubs } })
     await flushPromises()
     expect(wrapper.text()).toContain('plex')
     expect(wrapper.find('[data-test="stat-titles"]').text()).toContain('3')
@@ -29,7 +37,7 @@ describe('SettingsView', () => {
       .mockResolvedValueOnce({ status: 202, ok: true })                          // POST /api/sync
       .mockResolvedValue({ ok: true, json: () => Promise.resolve(status) })      // refresh
     vi.stubGlobal('fetch', fetchMock)
-    const wrapper = mount(SettingsView, { global: { stubs: { RouterLink: true } } })
+    const wrapper = mount(SettingsView, { global: { stubs } })
     await flushPromises()
     await wrapper.find('[data-test="sync-now"]').trigger('click')
     await flushPromises()
@@ -61,10 +69,11 @@ describe('SettingsView', () => {
 
     const pinia = createPinia()
     setActivePinia(pinia)
+    useSession().admin = true
     const loadSpy = vi.spyOn(useCatalogueStore(), 'load').mockResolvedValue()
 
     const wrapper = mount(SettingsView, {
-      global: { plugins: [pinia], stubs: { RouterLink: true } },
+      global: { plugins: [pinia], stubs },
     })
     await flushPromises() // onMounted: not running → busy=false, no reload
     expect(loadSpy).not.toHaveBeenCalled()
@@ -83,11 +92,12 @@ describe('SettingsView', () => {
 
     const pinia = createPinia()
     setActivePinia(pinia)
+    useSession().admin = true
     // Spy on the same store instance the component will resolve (same pinia).
     const loadSpy = vi.spyOn(useCatalogueStore(), 'load').mockResolvedValue()
 
     const wrapper = mount(SettingsView, {
-      global: { plugins: [pinia], stubs: { RouterLink: true } },
+      global: { plugins: [pinia], stubs },
     })
     await flushPromises()
 

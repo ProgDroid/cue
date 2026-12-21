@@ -2,10 +2,10 @@
   <section class="settings">
     <header class="settings__head">
       <RouterLink to="/" class="settings__back">← back</RouterLink>
-      <h1>Library &amp; sync</h1>
+      <h1>Settings</h1>
     </header>
 
-    <div class="settings__row">
+    <div v-if="session.admin" class="settings__row">
       <button
         type="button"
         data-test="sync-now"
@@ -57,6 +57,11 @@
     </div>
 
     <p v-if="error" class="settings__error">{{ error }}</p>
+
+    <div class="settings__accounts">
+      <AccountCard />
+      <PeopleCard v-if="session.admin" />
+    </div>
   </section>
 </template>
 
@@ -67,7 +72,11 @@ import { triggerSync, getSyncStatus } from '@/api/sync'
 import type { SyncStatus } from '@/types'
 import { importRatings } from '@/api/userData'
 import { useCatalogueStore } from '@/stores/catalogue'
+import { useSession } from '@/stores/session'
+import AccountCard from '@/components/AccountCard.vue'
+import PeopleCard from '@/components/PeopleCard.vue'
 
+const session = useSession()
 const status = ref<SyncStatus | null>(null)
 const busy = ref(false)
 const message = ref('')
@@ -176,7 +185,8 @@ onUnmounted(() => { if (poll) clearInterval(poll) })
 .settings__row { display: flex; align-items: center; gap: 14px; margin-bottom: 22px; }
 .settings__msg { color: var(--text-muted, #aab0bb); font-size: 13px; }
 .settings__error { color: var(--text-danger, #f5a3a3); margin-top: 16px; }
-.settings__grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.settings__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px; }
+.settings__accounts { display: flex; flex-direction: column; gap: 16px; margin-top: 16px; }
 .card { background: var(--surface-1, #15171c); border: 1px solid var(--border, rgba(255,255,255,0.08)); border-radius: var(--r-md, 8px); padding: 16px; }
 .card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-faint, #5f6570); margin: 0 0 10px; }
 .card ul { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
