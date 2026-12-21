@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::db::users::UserId;
 use crate::models::WatchStatus;
@@ -241,6 +241,24 @@ pub async fn replace_plex(
     records: &[WatchRecord],
     now: i64,
 ) -> anyhow::Result<usize> {
+    // Take the write lock first: a transaction that reads and then writes fails at once,
+    // without waiting, if anything else wrote in between.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let played = replace_plex_in(&mut tx, user, records, now).await?;
+    tx.commit().await?;
+    Ok(played)
+}
+
+/// The same inside a transaction, which has to have the write lock already.
+///
+/// # Errors
+/// Returns an error if any query fails.
+pub(super) async fn replace_plex_in(
+    tx: &mut SqliteConnection,
+    user: UserId,
+    records: &[WatchRecord],
+    now: i64,
+) -> anyhow::Result<usize> {
     // A title can sit in two libraries: keep the copy that was played the most.
     let mut best: HashMap<&str, &WatchRecord> = HashMap::new();
     for r in records {
@@ -250,9 +268,6 @@ pub async fn replace_plex(
         }
     }
 
-    // Take the write lock first: a transaction that reads and then writes fails at once,
-    // without waiting, if anything else wrote in between.
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let before: HashMap<String, Before> = sqlx::query_as::<_, Before>(
         "SELECT p.imdb_id, p.arrived_at, p.episodes, p.played, w.at AS watched_at
          FROM plex_shows p
@@ -327,7 +342,6 @@ pub async fn replace_plex(
         .execute(&mut *tx)
         .await?;
     }
-    tx.commit().await?;
     Ok(played)
 }
 
@@ -359,6 +373,20 @@ pub async fn replace_anilist(
     rows: &[(String, Mark, i64)],
 ) -> anyhow::Result<()> {
     let mut tx = pool.begin().await?;
+    replace_anilist_in(&mut tx, user, rows).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// The same inside a transaction.
+///
+/// # Errors
+/// Returns an error if any query fails.
+pub(super) async fn replace_anilist_in(
+    tx: &mut SqliteConnection,
+    user: UserId,
+    rows: &[(String, Mark, i64)],
+) -> anyhow::Result<()> {
     sqlx::query("DELETE FROM watch_state WHERE user_id = ? AND source = 'anilist'")
         .bind(user)
         .execute(&mut *tx)
@@ -375,7 +403,6 @@ pub async fn replace_anilist(
         .execute(&mut *tx)
         .await?;
     }
-    tx.commit().await?;
     Ok(())
 }
 

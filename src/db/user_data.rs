@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::db::rated_titles;
 use crate::db::users::UserId;
@@ -153,6 +153,20 @@ pub async fn replace_anilist_ratings(
     rows: &[SyncedRating],
 ) -> anyhow::Result<usize> {
     let mut tx = pool.begin().await?;
+    let stored = replace_anilist_ratings_in(&mut tx, user, rows).await?;
+    tx.commit().await?;
+    Ok(stored)
+}
+
+/// The same inside a transaction.
+///
+/// # Errors
+/// Returns an error if any query fails.
+pub(super) async fn replace_anilist_ratings_in(
+    tx: &mut SqliteConnection,
+    user: UserId,
+    rows: &[SyncedRating],
+) -> anyhow::Result<usize> {
     sqlx::query("DELETE FROM user_ratings WHERE user_id = ? AND source = 'anilist'")
         .bind(user)
         .execute(&mut *tx)
@@ -171,9 +185,8 @@ pub async fn replace_anilist_ratings(
         .execute(&mut *tx)
         .await?;
         stored += usize::try_from(done.rows_affected())?;
-        rated_titles::insert_if_absent(&mut tx, &r.key, &r.title).await?;
+        rated_titles::insert_if_absent(&mut *tx, &r.key, &r.title).await?;
     }
-    tx.commit().await?;
     Ok(stored)
 }
 

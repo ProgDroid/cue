@@ -5,6 +5,7 @@ use sqlx::SqlitePool;
 
 use super::{
     catalogue::{fetch_catalogue, fetch_title},
+    connections::{self, Connection, ListRead, PlexRead, Problem, Source},
     init_pool,
     user_data::{clear_rating, import_ratings, replace_anilist_ratings, set_rating},
     users::UserId,
@@ -82,9 +83,38 @@ fn imported(key: &str, rating: i64) -> RatingImport {
     }
 }
 
+/// Both connections of one person, which `give_everything` made.
+async fn links(pool: &SqlitePool, user: UserId) -> (Connection, Connection) {
+    let of = |source| async move { connections::of(pool, user, source).await.unwrap().unwrap() };
+    (of(Source::Plex).await, of(Source::Anilist).await)
+}
+
+fn plays(records: &[WatchRecord]) -> PlexRead {
+    PlexRead {
+        records: records.to_vec(),
+        libraries: "1".into(),
+    }
+}
+
+fn list(states: &[(String, Mark, i64)], ratings: Vec<SyncedRating>) -> ListRead {
+    ListRead {
+        owner: 77,
+        states: states.to_vec(),
+        ratings,
+    }
+}
+
 /// Something from every source: tt1 finished on Plex with a new episode and tt4 started,
 /// tt2 marked and rated by hand, tt3 on `AniList`.
 async fn give_everything(pool: &SqlitePool, user: UserId) {
+    for source in ["plex", "anilist"] {
+        sqlx::query("INSERT OR REPLACE INTO connections (user_id, source, account, label) VALUES (?1, ?2, ?1, '')")
+            .bind(user)
+            .bind(source)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
     for (episodes, now) in [(10, 100), (11, 200)] {
         let scan = [play("tt1", 10, episodes, 60), play("tt4", 1, 5, 60)];
         replace_plex(pool, user, &scan, now).await.unwrap();
@@ -111,6 +141,9 @@ async fn rows(pool: &SqlitePool, user: UserId) -> Vec<String> {
          UNION ALL SELECT 'plex ' || imdb_id || ' ' || COALESCE(arrived_at, '-') || ' '
                  || episodes || ' ' || played
              FROM plex_shows WHERE user_id = ?1
+         UNION ALL SELECT 'link ' || source || ' ' || account || ' ' || COALESCE(read_at, '-')
+                 || ' ' || COALESCE(error, '-')
+             FROM connections WHERE user_id = ?1
          ORDER BY 1",
     )
     .bind(user)
@@ -146,7 +179,7 @@ macro_rules! b_never_changes_a {
             give_everything(&$pool, B).await;
             let before = (rows(&$pool, A).await, shown(&$pool, A).await);
             let b_before = rows(&$pool, B).await;
-            assert_eq!(before.0.len(), 8, "{:?}", before.0);
+            assert_eq!(before.0.len(), 10, "{:?}", before.0);
             $write
             assert_ne!(rows(&$pool, B).await, b_before, "the write did nothing");
             assert_eq!((rows(&$pool, A).await, shown(&$pool, A).await), before);
@@ -187,6 +220,32 @@ b_never_changes_a! {
     }
     bs_empty_anilist_ratings_leave_a_alone: |pool| {
         replace_anilist_ratings(&pool, B, &[]).await.unwrap();
+    }
+    bs_refreshes_leave_a_alone: |pool| {
+        let (plex, anilist) = links(&pool, B).await;
+        let read = plays(&[play("tt1", 3, 12, 900)]);
+        assert!(connections::refresh_plex(&pool, &plex, &read, 1_000).await.unwrap().is_some());
+        let read = list(&[("tt3".into(), Mark::Dropped, 900)], vec![synced("tt3", 2)]);
+        assert!(connections::refresh_anilist(&pool, &anilist, &read, 1_000).await.unwrap().is_some());
+    }
+    bs_new_connections_leave_a_alone: |pool| {
+        let read = plays(&[play("tt1", 3, 12, 900)]);
+        connections::connect_plex(&pool, B, ("20", "x"), &read, 1_000).await.unwrap();
+        let read = list(&[("tt3".into(), Mark::Dropped, 900)], vec![synced("tt3", 2)]);
+        // The very list A follows.
+        connections::connect_anilist(&pool, B, "1", &read, 1_000).await.unwrap();
+    }
+    bs_disconnected_plex_leaves_a_alone: |pool| {
+        connections::disconnect(&pool, B, Source::Plex).await.unwrap();
+    }
+    bs_disconnected_anilist_leaves_a_alone: |pool| {
+        connections::disconnect(&pool, B, Source::Anilist).await.unwrap();
+    }
+    bs_failures_leave_a_alone: |pool| {
+        let (plex, anilist) = links(&pool, B).await;
+        for c in [&plex, &anilist] {
+            connections::note_failure(&pool, c, Problem::PlexTv, 1_000).await.unwrap();
+        }
     }
 }
 
@@ -311,6 +370,7 @@ async fn a_write_without_an_owner_fails() {
         "INSERT INTO user_ratings (imdb_id, rating) VALUES ('tt1', 5)",
         "INSERT INTO watch_state (imdb_id, source, status, at) VALUES ('tt1', 'plex', 'watched', 1)",
         "INSERT INTO plex_shows (imdb_id, episodes, played) VALUES ('tt1', 1, 1)",
+        "INSERT INTO connections (source, account, label) VALUES ('plex', '5', '')",
     ] {
         let err = sqlx::query(sql).execute(&pool).await.unwrap_err();
         assert!(err.to_string().contains("user_id"), "{sql}: {err}");
@@ -370,6 +430,8 @@ async fn accounts_migration_gives_everything_to_account_1() {
     assert_eq!(
         rows(&pool, A).await,
         [
+            // Still fed by the server's token, whoever's that is.
+            "link plex  - -",
             "mark tt3 manual in_progress 11",
             "mark tt4 plex watched 22",
             "mark tt5 anilist dropped 33",

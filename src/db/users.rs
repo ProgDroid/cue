@@ -602,13 +602,21 @@ mod tests {
                  VALUES (?, 'tt1', 'plex', 'watched', 1)",
                 "INSERT INTO plex_shows (user_id, imdb_id, episodes, played)
                  VALUES (?, 'tt1', 1, 1)",
+                "INSERT INTO connections (user_id, source, account, label)
+                 VALUES (?, 'anilist', 'x', 'x')",
             ] {
                 sqlx::query(sql).bind(id).execute(&pool).await.unwrap();
             }
         }
         remove(&pool, bo).await.unwrap();
-        for table in ["sessions", "user_ratings", "watch_state", "plex_shows"] {
-            let sql = sqlx::AssertSqlSafe(format!("SELECT user_id FROM {table}"));
+        for table in [
+            "sessions",
+            "user_ratings",
+            "watch_state",
+            "plex_shows",
+            "connections",
+        ] {
+            let sql = sqlx::AssertSqlSafe(format!("SELECT DISTINCT user_id FROM {table}"));
             let owners: Vec<UserId> = sqlx::query_scalar(sql).fetch_all(&pool).await.unwrap();
             assert_eq!(owners, [ana], "{table}");
         }

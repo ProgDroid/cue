@@ -1,5 +1,6 @@
 pub mod app_meta;
 pub mod catalogue;
+pub mod connections;
 pub mod embeddings;
 pub mod motn_cache;
 pub mod motn_meta;
