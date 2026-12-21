@@ -15,9 +15,9 @@ New, pushed but not yet on your server:
 - Each sync reads your Plex library once instead of twice.
 
 Next: separate accounts, so each person has their own ratings, statuses and "For you". The design
-is in `docs/superpowers/specs/2026-12-21-cue-accounts-design.md` and waits for your approval and two
-answers: whether the other person signs in to Plex with their own email, and whether you want to
-manage people in Settings (suggested) or by a command on the server. Nothing is built yet.
+is in `docs/superpowers/specs/2026-12-21-cue-accounts-design.md` and its first stage is approved.
+Before building, you run a small check of whether Plex reports each person's plays separately.
+Nothing is built yet.
 
 ## How to run
 - Backend tests: `cargo test`. Lint gate: `cargo clippy --all-targets -- -D warnings`.
