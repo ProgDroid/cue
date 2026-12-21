@@ -13,6 +13,7 @@ use crate::db::{embeddings, init_pool, motn_meta::now_unix, users, users::UserId
 use crate::routes::{self, session::Throttles};
 use crate::services::embeddings::EMBED_MODEL;
 use crate::services::for_you::ForYouService;
+use crate::sync::people::People;
 use crate::sync::{run_sync, CatalogueSource, Fetched, SyncRunner, WatchRecord};
 
 const A: UserId = UserId::OWNER;
@@ -36,6 +37,12 @@ macro_rules! app {
                 .app_data(web::Data::new(Throttles::default()))
                 .app_data(web::Data::new(Arc::new(ForYouService::default())))
                 .app_data(web::Data::new(runner))
+                .app_data(web::Data::new(People::new(
+                    $pool.clone(),
+                    ".".into(),
+                    None,
+                    None,
+                )))
                 .configure(routes::configure)
                 .default_service(web::to(|| async {
                     HttpResponse::Ok().body("the app page")
@@ -46,12 +53,12 @@ macro_rules! app {
 }
 
 /// An answer: status, `Set-Cookie`, `Cache-Control`, `Location` and body.
-struct Answer {
-    status: u16,
+pub(super) struct Answer {
+    pub(super) status: u16,
     cookie: Option<String>,
     cache: Option<String>,
     location: Option<String>,
-    body: Value,
+    pub(super) body: Value,
 }
 
 impl Answer {
@@ -62,9 +69,14 @@ impl Answer {
     }
 }
 
-type Header = (&'static str, String);
+pub(super) type Header = (&'static str, String);
 
-fn request(method: Method, path: &str, headers: &[Header], body: Value) -> test::TestRequest {
+pub(super) fn request(
+    method: Method,
+    path: &str,
+    headers: &[Header],
+    body: Value,
+) -> test::TestRequest {
     let mut req = test::TestRequest::default().method(method).uri(path);
     for h in headers {
         req = req.insert_header(h.clone());
@@ -77,7 +89,7 @@ fn request(method: Method, path: &str, headers: &[Header], body: Value) -> test:
 }
 
 #[allow(clippy::future_not_send)] // actix test responses are !Send
-async fn read<B: MessageBody>(resp: ServiceResponse<B>) -> Answer {
+pub(super) async fn read<B: MessageBody>(resp: ServiceResponse<B>) -> Answer {
     let header = |name: &str| {
         let value = resp.headers().get(name)?;
         Some(value.to_str().unwrap().to_string())
@@ -106,7 +118,7 @@ macro_rules! send {
 }
 
 /// Every route but the three open ones.
-const CLOSED: [(Method, &str); 26] = [
+const CLOSED: [(Method, &str); 33] = [
     (Method::GET, "/api/session"),
     (Method::DELETE, "/api/session"),
     (Method::DELETE, "/api/sessions"),
@@ -131,6 +143,13 @@ const CLOSED: [(Method, &str); 26] = [
     (Method::PUT, "/api/users/2/password"),
     (Method::PUT, "/api/users/2/admin"),
     (Method::DELETE, "/api/users/2"),
+    (Method::PUT, "/api/users/2/plex"),
+    (Method::DELETE, "/api/users/2/plex"),
+    (Method::GET, "/api/plex/profiles"),
+    (Method::GET, "/api/connections"),
+    (Method::DELETE, "/api/connections/plex"),
+    (Method::PUT, "/api/connections/anilist"),
+    (Method::DELETE, "/api/connections/anilist"),
     // Not routes at all, and the open ones under other methods.
     (Method::GET, "/api/nonsense"),
     (Method::GET, "/api/setup"),
@@ -330,7 +349,9 @@ async fn the_first_visitor_makes_the_first_account_and_nobody_else_can() {
     assert_eq!((made.status, &made.body), (200, &ana));
     let me = [made.session()];
     let shown = send!(&app, Method::GET, "/api/session", &me, Value::Null).await;
-    assert_eq!(shown.body, ana);
+    let mut expected = ana.clone();
+    expected["attention"] = false.into();
+    assert_eq!(shown.body, expected);
 
     let again = send!(
         &app,
@@ -734,7 +755,7 @@ async fn an_admin_manages_people() {
             "/api/users/1",
             Value::Null,
             409,
-            "feeds_account",
+            "last_admin",
         ),
         (
             Method::PUT,
@@ -817,6 +838,9 @@ async fn nobody_else_can_manage_people() {
         (Method::PUT, "/api/users/2/admin", json!({ "admin": true })),
         (Method::DELETE, "/api/users/1", Value::Null),
         (Method::DELETE, "/api/users/2", Value::Null),
+        (Method::GET, "/api/plex/profiles", Value::Null),
+        (Method::PUT, "/api/users/2/plex", json!({ "profile": "1" })),
+        (Method::DELETE, "/api/users/1/plex", Value::Null),
     ] {
         let r = send!(&app, method.clone(), path, &bo, body).await;
         assert_eq!(

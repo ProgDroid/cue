@@ -12,6 +12,7 @@ use crate::auth::{
     clear_cookie, hash_password, is_https, name_key, new_token, refusal, session_cookie,
     token_hash, valid_name, valid_password, verify_password, CurrentUser, Throttle,
 };
+use crate::db::connections;
 use crate::db::motn_meta::now_unix;
 use crate::db::users::{self, AccountError, UserId};
 
@@ -63,7 +64,6 @@ pub(super) fn account_refusal(what: &str, e: AccountError) -> HttpResponse {
     match e {
         AccountError::NameTaken => refusal(StatusCode::CONFLICT, "name_taken"),
         AccountError::LastAdmin => refusal(StatusCode::CONFLICT, "last_admin"),
-        AccountError::FeedsAccount => refusal(StatusCode::CONFLICT, "feeds_account"),
         AccountError::AlreadySetUp => refusal(StatusCode::CONFLICT, "already_set_up"),
         AccountError::NotFound => refusal(StatusCode::NOT_FOUND, "not_found"),
         AccountError::Db(e) => failed(what, &e),
@@ -197,8 +197,15 @@ pub async fn sign_in(
 
 /// `GET /api/session`: who is signed in. Without a session the guard has already
 /// answered, saying whether the first account is still to be made.
-pub async fn show(user: CurrentUser) -> HttpResponse {
-    HttpResponse::Ok().json(describe(user.id, &user.name, user.admin, user.must_change))
+pub async fn show(user: CurrentUser, pool: web::Data<SqlitePool>) -> HttpResponse {
+    let attention = match connections::needs_attention(&pool, user.id, now_unix()).await {
+        Ok(yes) => yes,
+        Err(e) => return failed("reading connections", &e),
+    };
+    let mut me = describe(user.id, &user.name, user.admin, user.must_change);
+    // Their Plex or AniList has not been read for days.
+    me["attention"] = attention.into();
+    HttpResponse::Ok().json(me)
 }
 
 fn signed_out(req: &HttpRequest, done: anyhow::Result<()>) -> HttpResponse {

@@ -14,8 +14,8 @@ const TOUCH_SECS: i64 = 86_400;
 pub struct UserId(pub i64);
 
 impl UserId {
-    /// The first account. It always exists, owned everything before there were accounts,
-    /// and is the one the server's own Plex token and `AniList` name feed.
+    /// The first account: the one that owned everything before there were accounts, and
+    /// that whoever sets cue up claims. It can be removed, so nothing may rely on it.
     pub const OWNER: Self = Self(1);
 }
 
@@ -36,8 +36,6 @@ pub enum AccountError {
     NameTaken,
     #[error("there has to be an admin")]
     LastAdmin,
-    #[error("this account receives the server's Plex and AniList data")]
-    FeedsAccount,
     #[error("there is no such account")]
     NotFound,
     #[error("the first account already exists")]
@@ -287,15 +285,12 @@ pub async fn set_admin(pool: &SqlitePool, id: UserId, admin: bool) -> Result<(),
 
 /// Remove a person with everything they own: ratings, marks, plays and sessions.
 ///
-/// The first account stays, because the server's Plex token and `AniList` name feed it
-/// and its id is never given to anyone else: without it both would stop, unnoticed.
+/// The first account is no exception. Its id is never given to anyone else, and the main
+/// Plex profile, if it had that, is then free.
 ///
 /// # Errors
-/// `FeedsAccount`, `NotFound`, `LastAdmin`, or an error if a query fails.
+/// `NotFound`, `LastAdmin`, or an error if a query fails.
 pub async fn remove(pool: &SqlitePool, id: UserId) -> Result<(), AccountError> {
-    if id == UserId::OWNER {
-        return Err(AccountError::FeedsAccount);
-    }
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     admin_remains_without(&mut tx, id).await?;
     sqlx::query("DELETE FROM users WHERE id = ?")
@@ -627,16 +622,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_admin_and_the_account_the_server_feeds_always_remain() {
+    async fn an_admin_always_remains() {
         let (pool, _dir, ana, bo) = ana_and_bo().await;
         let demoted = set_admin(&pool, ana, false).await;
         assert!(matches!(demoted, Err(AccountError::LastAdmin)));
         set_admin(&pool, bo, true).await.unwrap();
         set_admin(&pool, ana, false).await.unwrap();
-        let removed = remove(&pool, ana).await;
+        remove(&pool, ana).await.unwrap();
         assert!(
-            matches!(removed, Err(AccountError::FeedsAccount)),
-            "{removed:?}"
+            !needs_setup(&pool).await.unwrap(),
+            "setting up stays closed"
         );
         let removed = remove(&pool, bo).await;
         assert!(

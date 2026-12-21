@@ -403,5 +403,9 @@ async fn embed(pool: &SqlitePool, embedder: &dyn Embedder) {
 }
 
 #[cfg(test)]
+#[path = "fake_world.rs"]
+pub(crate) mod testing;
+
+#[cfg(test)]
 #[path = "people_tests.rs"]
 mod tests;

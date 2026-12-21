@@ -203,6 +203,7 @@ async fn main() -> std::io::Result<()> {
             .app_data(web::Data::new(engine.clone()))
             .app_data(web::Data::new(for_you.clone()))
             .app_data(web::Data::new(runner.clone()))
+            .app_data(web::Data::from(people.clone()))
             .app_data(web::Data::new(plex_art.clone()))
             .app_data(web::Data::new(watch_cfg.clone()))
             .app_data(web::Data::new(StaticDir(static_dir.clone())))

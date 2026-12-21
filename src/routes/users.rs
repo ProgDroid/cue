@@ -5,9 +5,12 @@ use actix_web::{web, HttpResponse};
 use serde::Deserialize;
 use sqlx::SqlitePool;
 
+use super::connections::{anilist_of, plex_of};
 use super::session::{account_refusal, failed, new_credentials, Credentials};
 use crate::auth::{hash_password, refusal, valid_password, Admin};
+use crate::db::connections;
 use crate::db::users::{self, AccountError, UserId};
+use crate::sync::people::People;
 
 #[derive(Deserialize)]
 pub struct NewPassword {
@@ -27,12 +30,22 @@ fn done(what: &str, result: Result<(), AccountError>) -> HttpResponse {
 }
 
 /// `GET /api/users`: everybody, oldest account first.
-pub async fn list(_: Admin, pool: web::Data<SqlitePool>) -> HttpResponse {
-    match users::list(&pool).await {
-        Ok(people) => HttpResponse::Ok().json(
-            people
-                .iter()
-                .map(|p| serde_json::json!({ "id": p.id.0, "name": p.name, "admin": p.is_admin }))
+pub async fn list(
+    _: Admin,
+    pool: web::Data<SqlitePool>,
+    people: web::Data<People>,
+) -> HttpResponse {
+    let read = async { anyhow::Ok((users::list(&pool).await?, connections::all(&pool).await?)) };
+    match read.await {
+        Ok((all, links)) => HttpResponse::Ok().json(
+            all.iter()
+                .map(|p| {
+                    serde_json::json!({
+                        "id": p.id.0, "name": p.name, "admin": p.is_admin,
+                        "plex": plex_of(&links, p.id, people.has_plex()),
+                        "anilist": anilist_of(&links, p.id, false),
+                    })
+                })
                 .collect::<Vec<_>>(),
         ),
         Err(e) => failed("listing people", &e),

@@ -263,6 +263,22 @@ pub async fn main_person(pool: &SqlitePool) -> anyhow::Result<Option<Connection>
         .await?)
 }
 
+/// Whether something of `user`'s has failed for so long that they should be told outside
+/// Settings too.
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn needs_attention(pool: &SqlitePool, user: UserId, now: i64) -> anyhow::Result<bool> {
+    const PATIENCE_SECS: i64 = 3 * 86_400;
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM connections WHERE user_id = ? AND failing_since <= ?)",
+    )
+    .bind(user)
+    .bind(now - PATIENCE_SECS)
+    .fetch_one(pool)
+    .await?)
+}
+
 /// Whether `AniList` has given `user` any statuses, and any scores.
 ///
 /// # Errors

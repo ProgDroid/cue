@@ -1,5 +1,6 @@
 pub mod ask;
 pub mod catalogue;
+pub mod connections;
 pub mod for_you;
 pub mod images;
 pub mod import;
@@ -11,6 +12,8 @@ pub mod watch;
 
 #[cfg(test)]
 mod accounts_tests;
+#[cfg(test)]
+mod connections_tests;
 
 use actix_web::middleware::from_fn;
 use actix_web::{web, HttpResponse};
@@ -64,6 +67,24 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                     .route(web::put().to(users::set_admin)),
             )
             .route("/users/{id}", web::delete().to(users::remove))
+            .service(
+                web::resource("/users/{id}/plex")
+                    .app_data(user_data::rating_json_config())
+                    .route(web::put().to(connections::set_plex))
+                    .route(web::delete().to(connections::remove_plex)),
+            )
+            .route("/plex/profiles", web::get().to(connections::profiles))
+            .route("/connections", web::get().to(connections::own))
+            .route(
+                "/connections/plex",
+                web::delete().to(connections::leave_plex),
+            )
+            .service(
+                web::resource("/connections/anilist")
+                    .app_data(user_data::rating_json_config())
+                    .route(web::put().to(connections::set_anilist))
+                    .route(web::delete().to(connections::leave_anilist)),
+            )
             .route("/catalogue", web::get().to(catalogue::get_catalogue))
             .route("/titles/{id}", web::get().to(catalogue::get_title))
             .route("/for-you", web::get().to(for_you::get_for_you))
