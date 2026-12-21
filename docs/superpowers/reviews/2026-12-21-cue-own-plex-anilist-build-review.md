@@ -46,6 +46,17 @@ It found no way for one person's data to reach, change or remove another's.
   parking lot.
 - **A first look at an open server is trusted,** because it is what fed account 1 until now.
 
+## Checked by running it
+
+- **The real Plex, 2026-12-21, with the final code** in a throwaway database: three profiles listed, the main
+  one recognised and read, another one switched to and read twice, by hand and as the nightly sync does.
+  The counts were the same as a separate script had found that morning, and different from the main profile's.
+- **A database of the release before (81f5115)**, with ratings, statuses and all sources: account 1 sees the
+  same catalogue, details and For you, before and after a sync with plex.tv out of reach. A changed copy
+  does differ. The old release refuses the database afterwards.
+- **The pages** in Chromium at 1280 and 360 px, before the last wording fixes.
+- Not tried: a real AniList list, a real refused switch, and the README's container commands.
+
 ## Checked by breaking it
 
 About 150 filters, checks and conditions were broken on purpose, one at a time, server and page. Where no

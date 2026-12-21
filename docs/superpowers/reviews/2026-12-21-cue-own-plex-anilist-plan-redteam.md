@@ -1,5 +1,8 @@
 # Red team: the plan for each person's own Plex and AniList
 
+> **Correction, 2026-12-21:** neither of the two other Plex profiles in this household belongs to the second
+> person, who has no profile yet. Where this review says otherwise, it repeats a wrong assumption.
+
 Date: 2026-12-21. Target: `docs/superpowers/plans/2026-12-21-cue-own-plex-anilist.md` ("the plan"), against
 its spec `docs/superpowers/specs/2026-12-21-cue-own-plex-anilist-design.md`.
 Brief: find why this plan fails. Experiments ran in a throwaway copy of the repository, now deleted. No Plex

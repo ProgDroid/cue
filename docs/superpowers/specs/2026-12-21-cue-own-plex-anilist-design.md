@@ -11,8 +11,9 @@ The Plex token and AniList name in the server's settings feed the first account 
 has to mark by hand what they watch, on Plex too. Other people who host cue will want the same.
 
 What it does not change: For you learns from ratings, so plays only take titles out of it, and what is
-watched on Disney+ or Crunchyroll is still marked by hand. On 2026-12-21 the second person's profile
-held one film and two started shows, so the gain is mostly in what they watch from now on.
+watched on Disney+ or Crunchyroll is still marked by hand. The second person here has no Plex profile yet
+(corrected 2026-12-21: this said that one of the two other profiles was theirs), so for them the gain starts
+with what they watch once they have one.
 
 ## Goals
 

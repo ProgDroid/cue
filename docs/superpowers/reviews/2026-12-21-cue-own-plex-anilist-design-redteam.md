@@ -1,5 +1,8 @@
 # Red team: each person's own Plex and AniList (accounts stage 2)
 
+> **Correction, 2026-12-21:** neither of the two other Plex profiles in this household belongs to the second
+> person, who has no profile yet. Where this review says otherwise, it repeats a wrong assumption.
+
 Date: 2026-12-21. Target: `docs/superpowers/specs/2026-12-21-cue-own-plex-anilist-design.md` ("the spec").
 Brief: find why this is the wrong thing to build. Read from the code, the documents and the web. No build
 or test was run, and no Plex server, plex.tv, AniList or live deployment was contacted.

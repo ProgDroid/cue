@@ -56,8 +56,8 @@ It takes no cue code, and settles whether stage 2 is possible before the databas
 **Result, 2026-12-21: it works.** Switching to a profile inside the owner's account gave a token whose
 account id matched, and the server answered with that profile's own plays, clearly different from the
 owner's; the user confirmed they looked right. A wrong token and no token were both refused (401).
-The second person's profiles have no PIN and no sign-in of their own, so the Plex button cannot serve
-them; it can serve the account owner and other hosts. Not tested: an expired token, a profile with
+The other profiles have no PIN and no sign-in of their own, so the Plex button cannot serve them. Neither
+belongs to the second person, who has no profile yet (corrected 2026-12-21). The button can serve the account owner and other hosts. Not tested: an expired token, a profile with
 a PIN, a full Plex account.
 
 ## Stage 1: accounts

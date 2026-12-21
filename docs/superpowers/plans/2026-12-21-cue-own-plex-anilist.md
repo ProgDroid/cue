@@ -1,6 +1,6 @@
 # Each person's own Plex and AniList: Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Each account gets its Plex plays and AniList list from that person's own profile and list.
 
@@ -61,15 +61,15 @@
 - `note_failure(pool, &Connection, Problem, now)`: same check; keeps the first `failing_since`.
 - `watch_state::replace_plex`, `watch_state::replace_anilist` and `user_data::replace_anilist_ratings` take `&mut Transaction<'_, Sqlite>` instead of the pool; the existing tests call them through small `#[cfg(test)]` helpers of the same shape as today.
 
-- [ ] Migration test `connections_migration_gives_account_1_the_main_profile`: a 0015 database with rows; afterwards account 1 has the one row above, nobody else has any, and `rows`/`shown` for account 1 are unchanged.
-- [ ] `a_refresh_after_a_disconnect_stores_nothing` and `..._after_a_change_...`, for both sources: `rows` identical, answer `None`, and `note_failure` with the old connection writes nothing.
-- [ ] `an_older_read_does_not_overwrite_a_newer_one`, nor does its error.
-- [ ] `changing_replaces_what_the_old_source_said`: a Watched film of the old profile is gone, a hand-made status and an IMDb rating stay. Connecting the same account again keeps a Watched film that Plex no longer has.
-- [ ] `disconnecting_removes_only_that_source_of_that_person`, both sources, with B holding the same titles.
-- [ ] `one_profile_feeds_one_person`: B connecting A's profile is `Taken` and changes nothing. The same AniList name for both is fine.
-- [ ] `a_list_is_stored_whole_or_not_at_all`: a trigger makes the rating insert fail; the statuses are as before.
-- [ ] In `two_accounts_tests`: refresh, connect, disconnect and failure for B change no row of A's, and the reverse. `connections` joins the tables in `removing_a_person_removes_what_is_theirs_and_nothing_else`.
-- [ ] Implement, `cargo clean -p cue`, test, lint, commit.
+- [x] Migration test `connections_migration_gives_account_1_the_main_profile`: a 0015 database with rows; afterwards account 1 has the one row above, nobody else has any, and `rows`/`shown` for account 1 are unchanged.
+- [x] `a_refresh_after_a_disconnect_stores_nothing` and `..._after_a_change_...`, for both sources: `rows` identical, answer `None`, and `note_failure` with the old connection writes nothing.
+- [x] `an_older_read_does_not_overwrite_a_newer_one`, nor does its error.
+- [x] `changing_replaces_what_the_old_source_said`: a Watched film of the old profile is gone, a hand-made status and an IMDb rating stay. Connecting the same account again keeps a Watched film that Plex no longer has.
+- [x] `disconnecting_removes_only_that_source_of_that_person`, both sources, with B holding the same titles.
+- [x] `one_profile_feeds_one_person`: B connecting A's profile is `Taken` and changes nothing. The same AniList name for both is fine.
+- [x] `a_list_is_stored_whole_or_not_at_all`: a trigger makes the rating insert fail; the statuses are as before.
+- [x] In `two_accounts_tests`: refresh, connect, disconnect and failure for B change no row of A's, and the reverse. `connections` joins the tables in `removing_a_person_removes_what_is_theirs_and_nothing_else`.
+- [x] Implement, `cargo clean -p cue`, test, lint, commit.
 
 ## Task 2: Reading another Plex profile
 
@@ -98,12 +98,12 @@
 - 401 to the server's own token, from plex.tv or the Plex server, is `TokenRefused`.
 - A switch refused with 401 or 403 for a profile whose list entry has a PIN is `HasPin`; an id missing from the list is `ProfileGone`; other statuses and timeouts are `PlexTv`.
 
-- [ ] Read the installed `roxmltree` source for `Document::parse`, `descendants` and `attribute` first.
-- [ ] A fake plex.tv and Plex server on one `actix_web::HttpServer`, as `routes/images.rs` does it: per token its owner and plays, knobs for each failure, and a list of the calls it got.
-- [ ] `each_profile_gives_its_own_plays` for two profiles, and `the_token_owner_is_the_main_profile`.
-- [ ] `nothing_is_read_when` as a table: open server → `OpenServer`; token of somebody else → `WrongPerson`; server missing from resources → `NotShared`; no film or show section → `NoLibraries`; `seen = "1,2"` and only `1` → `LibraryMissing`, and fine with `seen = None`; profile gone; PIN; 401 to the server's own token → `TokenRefused`; 500 and garbage at each plex.tv step → `PlexTv`; 500 from the server → `PlexServer`. In every row before the last check the fake got no library call with that person's token.
-- [ ] `the_same_client_id_every_time`, and it is not the token.
-- [ ] Implement, test, `cargo deny`/`cargo audit` if installed, commit.
+- [x] Read the installed `roxmltree` source for `Document::parse`, `descendants` and `attribute` first.
+- [x] A fake plex.tv and Plex server on one `actix_web::HttpServer`, as `routes/images.rs` does it: per token its owner and plays, knobs for each failure, and a list of the calls it got.
+- [x] `each_profile_gives_its_own_plays` for two profiles, and `the_token_owner_is_the_main_profile`.
+- [x] `nothing_is_read_when` as a table: open server → `OpenServer`; token of somebody else → `WrongPerson`; server missing from resources → `NotShared`; no film or show section → `NoLibraries`; `seen = "1,2"` and only `1` → `LibraryMissing`, and fine with `seen = None`; profile gone; PIN; 401 to the server's own token → `TokenRefused`; 500 and garbage at each plex.tv step → `PlexTv`; 500 from the server → `PlexServer`. In every row before the last check the fake got no library call with that person's token.
+- [x] `the_same_client_id_every_time`, and it is not the token.
+- [x] Implement, test, `cargo deny`/`cargo audit` if installed, commit.
 
 ## Task 3: Reading an AniList list
 
@@ -116,11 +116,11 @@
 - `load_map` holds a static async mutex, so a connect and a sync cannot read each other's half-written file.
 - The old `sync` stays, on top of `read` and Task 1's functions, until Task 4 removes it.
 
-- [ ] `a_list_says_whose_it_is`; a list of two chunks; unknown user, private user, 500, garbage.
-- [ ] `Gap` on its own, without a server, on tokio's paused clock (add tokio's `test-util` as a dev-dependency): two waits at once are 2 s apart. A paused clock breaks real requests, so no test combines the two.
-- [ ] `unexpected` as a table, including: nothing before and nothing now is fine.
-- [ ] Keep the existing averaging and status tests, on `read`.
-- [ ] Implement, test, commit.
+- [x] `a_list_says_whose_it_is`; a list of two chunks; unknown user, private user, 500, garbage.
+- [x] `Gap` on its own, without a server, on tokio's paused clock (add tokio's `test-util` as a dev-dependency): two waits at once are 2 s apart. A paused clock breaks real requests, so no test combines the two.
+- [x] `unexpected` as a table, including: nothing before and nothing now is fine.
+- [x] Keep the existing averaging and status tests, on `read`.
+- [x] Implement, test, commit.
 
 ## Task 4: Everybody's nightly read
 
@@ -138,19 +138,19 @@
 - `move_anilist_name(&self, name: Option<&str>)`, at start-up: once per database (`app_meta` `anilist.moved`), and only if account 1 exists and has no AniList connection; the owner's id is filled in at the first read. A name set later is ignored with one log line that does not show it.
 - `SyncRunner::new(pool, sources, embedder, anilist_dir, people: Option<Arc<People>>, for_you)`: `check_token`, `run_sync`, `anilist::enrich`, `sync_all`, then `warm`.
 
-- [ ] `everybody_gets_their_own`: A on the main profile, B on another, both with lists; each gets theirs.
-- [ ] `one_failure_stops_nobody`: B's switch fails and C's works; C is stored, B keeps yesterday's rows and has `plex_tv` with `failing_since`, which the second failing night does not move and a good one clears.
-- [ ] `reading_again_on_the_first_day_loses_nothing`: a migrated database with a Watched film gone from Plex and a finished show that gained an episode; Read again before any sync; both are as before. With plex.tv down it is refused and nothing changes.
-- [ ] `the_main_profile_is_not_free_on_the_first_day`: another person picking it before any sync is refused.
-- [ ] `a_dead_token_is_named_for_everybody`: 401 from plex.tv and from the server; account 1 and B both get `token_refused` and `failing_since`. A server that is off gives account 1 `plex_server`.
-- [ ] `the_old_token_coming_back_feeds_account_1_again`.
-- [ ] `a_new_token_brings_account_1_nothing_of_somebody_elses`, with plex.tv answering another id, and with it down; the catalogue syncs in both. When that other person is B's profile, B gets the plays.
-- [ ] `plex_tv_down_does_not_stop_the_main_profile`; `before_plex_tv_first_answers_account_1_is_fed_as_before`; then the row gets its id.
-- [ ] `the_anilist_name_moves_once`: not again after a disconnect and restart, not over a name already there, not without account 1.
-- [ ] `a_disconnect_during_a_read_wins`: the fake holds its answer until the disconnect is done.
-- [ ] `a_slow_connect_gives_up_and_changes_nothing` with a short limit injected, and one where the storing is slow: it is stored and says so.
-- [ ] The AniList tests in `sync/mod.rs` and `plays_synced_before_the_first_account_wait_for_it` still pass.
-- [ ] Implement, test, commit.
+- [x] `everybody_gets_their_own`: A on the main profile, B on another, both with lists; each gets theirs.
+- [x] `one_failure_stops_nobody`: B's switch fails and C's works; C is stored, B keeps yesterday's rows and has `plex_tv` with `failing_since`, which the second failing night does not move and a good one clears.
+- [x] `reading_again_on_the_first_day_loses_nothing`: a migrated database with a Watched film gone from Plex and a finished show that gained an episode; Read again before any sync; both are as before. With plex.tv down it is refused and nothing changes.
+- [x] `the_main_profile_is_not_free_on_the_first_day`: another person picking it before any sync is refused.
+- [x] `a_dead_token_is_named_for_everybody`: 401 from plex.tv and from the server; account 1 and B both get `token_refused` and `failing_since`. A server that is off gives account 1 `plex_server`.
+- [x] `the_old_token_coming_back_feeds_account_1_again`.
+- [x] `a_new_token_brings_account_1_nothing_of_somebody_elses`, with plex.tv answering another id, and with it down; the catalogue syncs in both. When that other person is B's profile, B gets the plays.
+- [x] `plex_tv_down_does_not_stop_the_main_profile`; `before_plex_tv_first_answers_account_1_is_fed_as_before`; then the row gets its id.
+- [x] `the_anilist_name_moves_once`: not again after a disconnect and restart, not over a name already there, not without account 1.
+- [x] `a_disconnect_during_a_read_wins`: the fake holds its answer until the disconnect is done.
+- [x] `a_slow_connect_gives_up_and_changes_nothing` with a short limit injected, and one where the storing is slow: it is stored and says so.
+- [x] The AniList tests in `sync/mod.rs` and `plays_synced_before_the_first_account_wait_for_it` still pass.
+- [x] Implement, test, commit.
 
 ## Task 5: Routes, and removing account 1
 
@@ -165,32 +165,32 @@
 - `GET /api/users` adds `"plex": C|null` and `"anilist": {"readAt","error"}|null`. `GET /api/session` adds `"attention": bool`: one of this person's own sources has been failing for three days.
 - `users::remove` treats account 1 like any other. `AccountError::FeedsAccount` and `feeds_account` go, here and in the frontend.
 
-- [ ] Add the six routes to `CLOSED`; `nobody_else_can_manage_people` covers the three admin ones.
-- [ ] Through the routes with the fake Plex: connect B, B's catalogue shows it, A's does not; B sees the connection, and A sees B's error but nowhere B's AniList name.
-- [ ] Each refusal above with its status and code; a refused connect leaves the old connection and rows.
-- [ ] Removing account 1 when another admin exists: its rows are gone, setup stays closed (`needs_setup` false, 409), a sync with the main profile unconnected stores plays for nobody, and the other admin can then connect it. The last admin still cannot be removed.
-- [ ] `attention` at 2 days and 23 hours, and at 3 days.
-- [ ] Implement, test, commit.
+- [x] Add the six routes to `CLOSED`; `nobody_else_can_manage_people` covers the three admin ones.
+- [x] Through the routes with the fake Plex: connect B, B's catalogue shows it, A's does not; B sees the connection, and A sees B's error but nowhere B's AniList name.
+- [x] Each refusal above with its status and code; a refused connect leaves the old connection and rows.
+- [x] Removing account 1 when another admin exists: its rows are gone, setup stays closed (`needs_setup` false, 409), a sync with the main profile unconnected stores plays for nobody, and the other admin can then connect it. The last admin still cannot be removed.
+- [x] `attention` at 2 days and 23 hours, and at 3 days.
+- [x] Implement, test, commit.
 
 ## Task 6: Settings
 
 **Files:** create the three frontend files above; modify `components/{PeopleCard,AccountCard,AppHeader}.vue`, `api/{http,users,session}.ts`, `stores/session.ts`, `design/account-cards.css`, and tests.
 
-- [ ] `PlexLink` in every row of People: not connected, connected, failing; Connect loads the profiles only when pressed; taken ones, and those with a PIN except the main one, are disabled with the reason; the result line, with "Nothing has been played on this profile. Is it the right one?" when both counts are 0.
-- [ ] `AniListForm` and the Plex line in the account card; Disconnect for one's own Plex.
-- [ ] Change and Disconnect ask first with the spec's sentence and do nothing on no. Read again does not ask.
-- [ ] A message for every code of Task 5, saying what to do. For `library_missing`, `empty_list` and `no_scores`: that reading again by hand accepts it, and for `library_missing`, to somebody who is not an admin, to ask one. For `token_refused`: that `PLEX_TOKEN` no longer works and the host has to set a new one.
-- [ ] While a connect runs the buttons are off and it says "Reading from Plex…"; the catalogue is reloaded after one's own data changed.
-- [ ] The avatar's mark when `attention`, also in its label for a screen reader; asked for again after a connect or disconnect.
-- [ ] The row says nothing about Plex when it is not set up and not connected.
-- [ ] Implement, `npm test`, `npm run build`, look at it in a browser at 1280 and 360 px, commit.
+- [x] `PlexLink` in every row of People: not connected, connected, failing; Connect loads the profiles only when pressed; taken ones, and those with a PIN except the main one, are disabled with the reason; the result line, with "Nothing has been played on this profile. Is it the right one?" when both counts are 0.
+- [x] `AniListForm` and the Plex line in the account card; Disconnect for one's own Plex.
+- [x] Change and Disconnect ask first with the spec's sentence and do nothing on no. Read again does not ask.
+- [x] A message for every code of Task 5, saying what to do. For `library_missing`, `empty_list` and `no_scores`: that reading again by hand accepts it, and for `library_missing`, to somebody who is not an admin, to ask one. For `token_refused`: that `PLEX_TOKEN` no longer works and the host has to set a new one.
+- [x] While a connect runs the buttons are off and it says "Reading from Plex…"; the catalogue is reloaded after one's own data changed.
+- [x] The avatar's mark when `attention`, also in its label for a screen reader; asked for again after a connect or disconnect.
+- [x] The row says nothing about Plex when it is not set up and not connected.
+- [x] Implement, `npm test`, `npm run build`, look at it in a browser at 1280 and 360 px, commit.
 
 ## Task 7: Documents, checks and release
 
-- [ ] README: Accounts (own Plex and AniList, who can be connected, what a new `PLEX_TOKEN` does), `ANILIST_USERNAME` (read once), "copy the database first" and "do not change `PLEX_TOKEN` in the same step" for this update, the `reset-account` example without assuming account 1. CLAUDE.md: the owner rule (`UserId::OWNER` is only the account that setup claims), reads go through `People`, writes through `db::connections`. `UserId::OWNER`'s comment.
-- [ ] Break each check on purpose in a scratch copy, one at a time: the four Plex checks, the token check, the AniList id, every `user_id` and `account` filter in `db/connections.rs`. Each must fail a test.
-- [ ] Upgrade check: a database made by the current release with ratings, statuses and all sources; catalogue, details and For you of account 1 are identical, and after one sync against the fake Plex too.
-- [ ] Final gate, then a fresh reviewer on the whole branch. Fix.
-- [ ] **One real read before merging.** The user runs a small command in their own terminal, with the token at a hidden prompt as in the earlier check: it uses the branch's own `PlexHome` to list the profiles and read one, and saves only counts, statuses and problem codes. Not merged until that works, because the update cannot be undone.
-- [ ] Merge, push, wait for CI, hand off.
-- [ ] Tell the user: copy the database, update, connect the second person's profile. File a bead to confirm on the live server: the first nightly read of another profile, and whether Plex sends that person a message.
+- [x] README: Accounts (own Plex and AniList, who can be connected, what a new `PLEX_TOKEN` does), `ANILIST_USERNAME` (read once), "copy the database first" and "do not change `PLEX_TOKEN` in the same step" for this update, the `reset-account` example without assuming account 1. CLAUDE.md: the owner rule (`UserId::OWNER` is only the account that setup claims), reads go through `People`, writes through `db::connections`. `UserId::OWNER`'s comment.
+- [x] Break each check on purpose in a scratch copy, one at a time: the four Plex checks, the token check, the AniList id, every `user_id` and `account` filter in `db/connections.rs`. Each must fail a test.
+- [x] Upgrade check: a database made by the current release with ratings, statuses and all sources; catalogue, details and For you of account 1 are identical, and after one sync against the fake Plex too.
+- [x] Final gate, then a fresh reviewer on the whole branch. Fix.
+- [x] **One real read before merging.** The user runs a small command in their own terminal, with the token at a hidden prompt as in the earlier check: it uses the branch's own `PlexHome` to list the profiles and read one, and saves only counts, statuses and problem codes. Not merged until that works, because the update cannot be undone.
+- [x] Merge, push, wait for CI, hand off.
+- [x] Tell the user: copy the database, update, connect the second person's profile. File a bead to confirm on the live server: the first nightly read of another profile, and whether Plex sends that person a message.
