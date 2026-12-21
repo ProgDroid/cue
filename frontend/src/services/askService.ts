@@ -1,4 +1,5 @@
 import type { AskResult, Title } from '@/types'
+import { apiFetch } from '@/api/http'
 
 const LIGHT = new Set(['Comedy', 'Animation', 'Adventure', 'Romance', 'Musical'])
 
@@ -60,7 +61,7 @@ function isAskResult(v: unknown): v is AskResult {
 }
 
 async function postAsk(path: string, payload: unknown): Promise<AskResult> {
-  const res = await fetch(path, {
+  const res = await apiFetch(path, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload),

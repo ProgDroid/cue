@@ -27,18 +27,21 @@
     <button
       type="button"
       class="avatar"
-      aria-label="Open settings: FF"
+      :aria-label="`Open settings: ${session.name}`"
       @click="$router.push('/settings')"
-    >FF</button>
+    >{{ initial }}</button>
   </header>
 </template>
 
 <script setup lang="ts">
-import { onUnmounted, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useCatalogueStore } from '@/stores/catalogue'
+import { useSession } from '@/stores/session'
 import { debounce } from '@/composables/debounce'
 
 const store = useCatalogueStore()
+const session = useSession()
+const initial = computed(() => ([...session.name][0] ?? '').toUpperCase())
 
 // Local echo so the input stays instant; the store (and the 5k re-filter it
 // drives) is updated on a debounce.

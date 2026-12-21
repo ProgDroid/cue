@@ -1,7 +1,8 @@
 import type { ForYouResult } from '@/types'
+import { apiFetch } from './http'
 
 export async function getForYou(): Promise<ForYouResult> {
-  const res = await fetch('/api/for-you')
+  const res = await apiFetch('/api/for-you')
   if (!res.ok) {
     throw new Error(`Failed to load for-you (HTTP ${res.status})`)
   }

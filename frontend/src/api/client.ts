@@ -1,4 +1,5 @@
 import type { Title, TitleDetail } from '@/types'
+import { apiFetch } from './http'
 
 function isTitle(v: unknown): v is Title {
   if (typeof v !== 'object' || v === null) return false
@@ -35,7 +36,7 @@ function isTitleDetail(v: unknown): v is TitleDetail {
 export class NotFoundError extends Error {}
 
 export async function getCatalogue(): Promise<Title[]> {
-  const res = await fetch('/api/catalogue')
+  const res = await apiFetch('/api/catalogue')
   if (!res.ok) {
     throw new Error(`Failed to load catalogue (HTTP ${res.status})`)
   }
@@ -50,7 +51,7 @@ export async function getCatalogue(): Promise<Title[]> {
 }
 
 export async function getTitle(id: number): Promise<TitleDetail> {
-  const res = await fetch(`/api/titles/${id}`)
+  const res = await apiFetch(`/api/titles/${id}`)
   if (res.status === 404) {
     throw new NotFoundError(`Title ${id} not found`)
   }
