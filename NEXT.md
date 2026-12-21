@@ -3,7 +3,7 @@
 ## Where we are
 Everybody with an account can now have their own Plex plays and AniList list. You connect people to
 Plex profiles in Settings, under People; everybody enters their own AniList name. Your own account is
-connected to both already. It is ready to deploy, not on your server yet.
+connected to both already. The image is published; it is not on your server yet.
 
 **Before you update:**
 1. Copy the database into a **new** folder, not the one from the accounts update. The old version
