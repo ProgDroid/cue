@@ -5,13 +5,14 @@ use std::sync::Arc;
 use actix_web::{web, HttpResponse};
 use sqlx::SqlitePool;
 
+use crate::db::users::UserId;
 use crate::services::for_you::ForYouService;
 
 pub async fn get_for_you(
     pool: web::Data<SqlitePool>,
     svc: web::Data<Arc<ForYouService>>,
 ) -> HttpResponse {
-    match svc.get(&pool).await {
+    match svc.get(&pool, UserId::OWNER).await {
         Ok(result) => HttpResponse::Ok().json(result),
         Err(e) => {
             tracing::error!("for-you failed: {e:#}");

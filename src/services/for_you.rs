@@ -4,7 +4,7 @@
 //! vector set and per-candidate top-k scoring against the user's ratings.
 //! [`ForYouService`] wraps it with I/O: it takes embeddings from the shared
 //! [`VectorStore`] and ratings from `SQLite`, ranks in `spawn_blocking`, and caches
-//! the vector set and the ranking keyed on a data fingerprint.
+//! one vector set for everybody and a ranking per person, keyed on a data fingerprint.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,7 +15,7 @@ use sqlx::{Row, SqlitePool};
 use tokio::sync::Mutex;
 
 use crate::db::rated_titles;
-use crate::db::users::UserId;
+use crate::db::users::{self, UserId};
 use crate::db::watch_state::{self, DISLIKED_MAX};
 use crate::services::embeddings::EMBED_MODEL;
 use crate::services::similarity::{centroid, dot};
@@ -305,7 +305,7 @@ struct VectorKey {
     max_rated_id: i64,
 }
 
-/// Cache key for a ranked result: the vector key plus the user's rating and watch state.
+/// Cache key for a ranked result: the vector key plus one person's ratings and watch state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ResultKey {
     vectors: VectorKey,
@@ -314,13 +314,14 @@ struct ResultKey {
     last_rated_at: String,
     /// Rows, and sums that move with any change of status or time.
     watch_state: (i64, i64, i64),
-    arrivals: i64,
+    plex_arrivals: i64,
+    streaming_arrivals: i64,
 }
 
 #[derive(Default)]
 struct Cache {
     vectors: Option<(VectorKey, Arc<VectorSet>)>,
-    result: Option<(ResultKey, ForYouResult)>,
+    results: HashMap<UserId, (ResultKey, ForYouResult)>,
 }
 
 /// Computes and caches "For you" rankings.
@@ -344,14 +345,35 @@ impl ForYouService {
         }
     }
 
-    /// Compute and cache the ranking ahead of the first request: reading the vectors
-    /// from a cold disk took 35 s on the live server.
+    /// Compute and cache everybody's ranking ahead of their first request: reading the
+    /// vectors from a cold disk took 35 s on the live server. Forgets the people who
+    /// are gone.
     pub async fn warm(&self, pool: &SqlitePool) {
         let started = std::time::Instant::now();
-        match self.get(pool).await {
-            Ok(_) => tracing::info!("for-you ready in {:.1?}", started.elapsed()),
-            Err(e) => tracing::error!("preparing for-you failed: {e:#}"),
+        let people = match users::ids(pool).await {
+            Ok(ids) => ids,
+            Err(e) => {
+                tracing::error!("preparing for-you failed: {e:#}");
+                return;
+            }
+        };
+        self.cache
+            .lock()
+            .await
+            .results
+            .retain(|user, _| people.contains(user));
+        let mut ready = 0;
+        for user in &people {
+            match self.get(pool, *user).await {
+                Ok(_) => ready += 1,
+                Err(e) => tracing::error!("preparing for-you for account {} failed: {e:#}", user.0),
+            }
         }
+        let elapsed = started.elapsed();
+        tracing::info!(
+            "for-you ready in {elapsed:.1?} for {ready} of {} accounts",
+            people.len()
+        );
     }
 
     /// Number of times a ranking was computed (test hook).
@@ -366,16 +388,16 @@ impl ForYouService {
         self.vector_builds.load(Ordering::Relaxed)
     }
 
-    /// The ranked recommendations for the current catalogue and user data.
+    /// The ranked recommendations for `user`, from the current catalogue and their data.
     ///
     /// # Errors
     /// Returns an error if a query fails or a background task panics.
-    pub async fn get(&self, pool: &SqlitePool) -> anyhow::Result<ForYouResult> {
+    pub async fn get(&self, pool: &SqlitePool, user: UserId) -> anyhow::Result<ForYouResult> {
         // One lock for the whole call: concurrent requests share a single computation.
         let mut cache = self.cache.lock().await;
-        let key = result_key(pool).await?;
+        let key = result_key(pool, user).await?;
 
-        if let Some((k, r)) = &cache.result {
+        if let Some((k, r)) = cache.results.get(&user) {
             if *k == key {
                 return Ok(r.clone());
             }
@@ -407,16 +429,17 @@ impl ForYouService {
             }
         };
 
-        let (ratings, excluded) = load_user_state(pool, UserId::OWNER).await?;
+        let (ratings, excluded) = load_user_state(pool, user).await?;
         let result = tokio::task::spawn_blocking(move || rank(&set, &ratings, &excluded)).await?;
         self.computations.fetch_add(1, Ordering::Relaxed);
-        cache.result = Some((key, result.clone()));
+        cache.results.insert(user, (key, result.clone()));
         drop(cache);
         Ok(result)
     }
 }
 
-/// The cache-key query, run on every `GET /api/for-you`. Its `title_embeddings`
+/// The cache-key query, run on every `GET /api/for-you`: `?1` is the embedding model and
+/// `?2` the person, whose own rows are all it may read of any personal table. Its `title_embeddings`
 /// and `rated_titles` subqueries must stay answerable from an index: see
 /// `db::embeddings::tests::embedding_queries_never_read_the_vector_rows`.
 pub(crate) const RESULT_KEY_SQL: &str = "SELECT
@@ -424,20 +447,21 @@ pub(crate) const RESULT_KEY_SQL: &str = "SELECT
             (SELECT COALESCE(MAX(title_id), 0) FROM title_embeddings WHERE model = ?1),
             (SELECT COUNT(*) FROM titles),
             (SELECT COALESCE(MAX(id), 0) FROM sync_runs),
-            (SELECT COUNT(*) FROM user_ratings),
-            (SELECT COALESCE(SUM(rating), 0) FROM user_ratings),
-            (SELECT COALESCE(MAX(rated_at), '') FROM user_ratings),
-            (SELECT COUNT(*) FROM watch_state),
-            (SELECT COALESCE(SUM(at), 0) FROM watch_state),
-            (SELECT COALESCE(SUM(at * unicode(status)), 0) FROM watch_state),
-            (SELECT COALESCE(SUM(streaming_at), 0) FROM show_episodes)
-                + (SELECT COALESCE(SUM(arrived_at), 0) FROM plex_shows),
+            (SELECT COUNT(*) FROM user_ratings WHERE user_id = ?2),
+            (SELECT COALESCE(SUM(rating), 0) FROM user_ratings WHERE user_id = ?2),
+            (SELECT COALESCE(MAX(rated_at), '') FROM user_ratings WHERE user_id = ?2),
+            (SELECT COUNT(*) FROM watch_state WHERE user_id = ?2),
+            (SELECT COALESCE(SUM(at), 0) FROM watch_state WHERE user_id = ?2),
+            (SELECT COALESCE(SUM(at * unicode(status)), 0) FROM watch_state WHERE user_id = ?2),
+            (SELECT COALESCE(SUM(arrived_at), 0) FROM plex_shows WHERE user_id = ?2),
+            (SELECT COALESCE(SUM(streaming_at), 0) FROM show_episodes),
             (SELECT COUNT(*) FROM rated_titles WHERE model = ?1),
             (SELECT COALESCE(MAX(id), 0) FROM rated_titles WHERE model = ?1)";
 
-async fn result_key(pool: &SqlitePool) -> anyhow::Result<ResultKey> {
+async fn result_key(pool: &SqlitePool, user: UserId) -> anyhow::Result<ResultKey> {
     let row = sqlx::query(RESULT_KEY_SQL)
         .bind(EMBED_MODEL)
+        .bind(user)
         .fetch_one(pool)
         .await?;
     let n = |i: usize| row.try_get::<i64, _>(i);
@@ -447,14 +471,15 @@ async fn result_key(pool: &SqlitePool) -> anyhow::Result<ResultKey> {
             max_embedded_id: n(1)?,
             titles: n(2)?,
             last_sync_id: n(3)?,
-            rated_embeddings: n(11)?,
-            max_rated_id: n(12)?,
+            rated_embeddings: n(12)?,
+            max_rated_id: n(13)?,
         },
         ratings: n(4)?,
         rating_sum: n(5)?,
         last_rated_at: row.try_get(6)?,
         watch_state: (n(7)?, n(8)?, n(9)?),
-        arrivals: n(10)?,
+        plex_arrivals: n(10)?,
+        streaming_arrivals: n(11)?,
     })
 }
 
@@ -858,6 +883,7 @@ mod service_tests {
     use crate::import::imdb_ratings::{RatedTitle, RatingImport};
     use crate::models::{TitleKind, WatchStatus};
     use crate::services::embeddings::EMBED_MODEL;
+    use crate::sync::WatchRecord;
     use sqlx::SqlitePool;
 
     async fn fresh_pool() -> (SqlitePool, tempfile::TempDir) {
@@ -905,8 +931,8 @@ mod service_tests {
         let (pool, _dir) = fresh_pool().await;
         seed_catalogue(&pool).await;
         let svc = ForYouService::default();
-        let first = svc.get(&pool).await.unwrap();
-        let second = svc.get(&pool).await.unwrap();
+        let first = svc.get(&pool, UserId::OWNER).await.unwrap();
+        let second = svc.get(&pool, UserId::OWNER).await.unwrap();
         assert_eq!(first, second);
         assert_eq!(first.basis, 3);
         assert_eq!(svc.computations(), 1);
@@ -914,7 +940,7 @@ mod service_tests {
         user_data::set_rating(&pool, UserId::OWNER, "tt1", 8)
             .await
             .unwrap();
-        svc.get(&pool).await.unwrap();
+        svc.get(&pool, UserId::OWNER).await.unwrap();
         assert_eq!(svc.computations(), 2);
         // A rating change never rebuilds the vector set.
         assert_eq!(svc.vector_builds(), 1);
@@ -923,7 +949,7 @@ mod service_tests {
         watch_state::set_manual(&pool, UserId::OWNER, "tt4", WatchStatus::Watched)
             .await
             .unwrap();
-        let after_watch = svc.get(&pool).await.unwrap();
+        let after_watch = svc.get(&pool, UserId::OWNER).await.unwrap();
         assert_eq!(svc.computations(), 3);
         assert_eq!(after_watch.ids.len(), 1);
     }
@@ -944,29 +970,54 @@ mod service_tests {
         };
         let svc = ForYouService::default();
         let tt1 = id("tt1").await;
-        assert!(!svc.get(&pool).await.unwrap().ids.contains(&tt1));
+        assert!(!svc
+            .get(&pool, UserId::OWNER)
+            .await
+            .unwrap()
+            .ids
+            .contains(&tt1));
 
         // Rated 9 and being watched again: back in.
         watch_state::set_manual(&pool, UserId::OWNER, "tt1", WatchStatus::InProgress)
             .await
             .unwrap();
-        assert!(svc.get(&pool).await.unwrap().ids.contains(&tt1));
+        assert!(svc
+            .get(&pool, UserId::OWNER)
+            .await
+            .unwrap()
+            .ids
+            .contains(&tt1));
         // Finished again, within the same second.
         watch_state::set_manual(&pool, UserId::OWNER, "tt1", WatchStatus::Watched)
             .await
             .unwrap();
-        assert!(!svc.get(&pool).await.unwrap().ids.contains(&tt1));
+        assert!(!svc
+            .get(&pool, UserId::OWNER)
+            .await
+            .unwrap()
+            .ids
+            .contains(&tt1));
 
         // Watched, then an episode arrives: back in, and the cache notices.
         let tt4 = id("tt4").await;
         watch_state::set_manual(&pool, UserId::OWNER, "tt4", WatchStatus::Watched)
             .await
             .unwrap();
-        assert!(!svc.get(&pool).await.unwrap().ids.contains(&tt4));
+        assert!(!svc
+            .get(&pool, UserId::OWNER)
+            .await
+            .unwrap()
+            .ids
+            .contains(&tt4));
         watch_state::record_streaming(&pool, &[("tt4".into(), i64::from(u32::MAX))])
             .await
             .unwrap();
-        assert!(svc.get(&pool).await.unwrap().ids.contains(&tt4));
+        assert!(svc
+            .get(&pool, UserId::OWNER)
+            .await
+            .unwrap()
+            .ids
+            .contains(&tt4));
 
         // Disliked: out, even while in progress.
         user_data::set_rating(&pool, UserId::OWNER, "tt5", 4)
@@ -976,14 +1027,19 @@ mod service_tests {
             .await
             .unwrap();
         let tt5 = id("tt5").await;
-        assert!(!svc.get(&pool).await.unwrap().ids.contains(&tt5));
+        assert!(!svc
+            .get(&pool, UserId::OWNER)
+            .await
+            .unwrap()
+            .ids
+            .contains(&tt5));
     }
 
     /// A rated title outside the catalogue, not embedded yet.
-    async fn rate_outside(pool: &SqlitePool, imdb: &str, rating: i64) {
+    async fn rate_outside(pool: &SqlitePool, user: UserId, imdb: &str, rating: i64) {
         user_data::import_ratings(
             pool,
-            UserId::OWNER,
+            user,
             &[RatingImport {
                 imdb_id: imdb.into(),
                 rating,
@@ -1006,11 +1062,11 @@ mod service_tests {
         let far = seed(&pool, "tt1", &[0.0, 1.0]).await;
         let near = seed(&pool, "tt2", &[1.0, 0.0]).await;
         for imdb in ["tt91", "tt92", "tt93"] {
-            rate_outside(&pool, imdb, 9).await;
+            rate_outside(&pool, UserId::OWNER, imdb, 9).await;
         }
         let svc = ForYouService::default();
         // No vectors yet, so nothing to learn from.
-        assert_eq!(svc.get(&pool).await.unwrap().basis, 0);
+        assert_eq!(svc.get(&pool, UserId::OWNER).await.unwrap().basis, 0);
 
         for t in rated_titles::missing_for_model(&pool, EMBED_MODEL)
             .await
@@ -1020,13 +1076,13 @@ mod service_tests {
                 .await
                 .unwrap();
         }
-        let r = svc.get(&pool).await.unwrap();
+        let r = svc.get(&pool, UserId::OWNER).await.unwrap();
         assert_eq!(r.basis, 3, "embedding them refreshes the cached result");
         assert_eq!(r.ids, vec![near, far]);
 
         // Once a title joins the catalogue its rating counts once, via the catalogue.
         let joined = seed(&pool, "tt91", &[1.0, 0.1]).await;
-        let r = svc.get(&pool).await.unwrap();
+        let r = svc.get(&pool, UserId::OWNER).await.unwrap();
         assert_eq!(r.basis, 3);
         assert!(!r.ids.contains(&joined), "already rated");
     }
@@ -1048,7 +1104,11 @@ mod service_tests {
         .execute(&pool)
         .await
         .unwrap();
-        let ids = ForYouService::default().get(&pool).await.unwrap().ids;
+        let ids = ForYouService::default()
+            .get(&pool, UserId::OWNER)
+            .await
+            .unwrap()
+            .ids;
         let pos = |id| ids.iter().position(|i| *i == id).unwrap();
         assert!(pos(acclaimed) < pos(plain));
         assert!(pos(anime) < pos(plain), "AniList counts too");
@@ -1059,13 +1119,149 @@ mod service_tests {
         let (pool, _dir) = fresh_pool().await;
         seed_catalogue(&pool).await;
         let svc = ForYouService::default();
-        svc.get(&pool).await.unwrap();
-        svc.get(&pool).await.unwrap();
+        svc.get(&pool, UserId::OWNER).await.unwrap();
+        svc.get(&pool, UserId::OWNER).await.unwrap();
         assert_eq!(svc.vector_builds(), 1);
 
         seed(&pool, "tt6", &[0.5, 0.5, 0.0]).await;
-        let r = svc.get(&pool).await.unwrap();
+        let r = svc.get(&pool, UserId::OWNER).await.unwrap();
         assert_eq!(svc.vector_builds(), 2);
         assert_eq!(r.ids.len(), 3);
+    }
+
+    const A: UserId = UserId::OWNER;
+    const B: UserId = UserId(2);
+
+    /// A likes what lies along x (tt1 to tt3), B what lies along y (tt5 to tt7). Returns
+    /// the ids of two titles nobody has touched, along x and along y.
+    async fn opposite_tastes(pool: &SqlitePool) -> (i64, i64) {
+        sqlx::query("INSERT INTO users (id, is_admin, must_change) VALUES (2, 0, 0)")
+            .execute(pool)
+            .await
+            .unwrap();
+        seed_catalogue(pool).await;
+        seed(pool, "tt6", &[0.1, 0.9, 0.0]).await;
+        seed(pool, "tt7", &[-0.1, 0.9, 0.0]).await;
+        for imdb in ["tt5", "tt6", "tt7"] {
+            user_data::set_rating(pool, B, imdb, 9).await.unwrap();
+        }
+        let x = seed(pool, "tt8", &[0.8, 0.1, 0.0]).await;
+        let y = seed(pool, "tt9", &[0.1, 0.8, 0.0]).await;
+        (x, y)
+    }
+
+    async fn id_of(pool: &SqlitePool, imdb: &str) -> i64 {
+        sqlx::query_scalar("SELECT id FROM titles WHERE imdb_id = ?")
+            .bind(imdb)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn each_person_gets_their_own_ranking() {
+        let (pool, _dir) = fresh_pool().await;
+        let (x, y) = opposite_tastes(&pool).await;
+        watch_state::set_manual(&pool, A, "tt4", WatchStatus::Watched)
+            .await
+            .unwrap();
+        // A title outside the catalogue is described once, but only B rated it.
+        rate_outside(&pool, B, "tt91", 9).await;
+        let outside = rated_titles::missing_for_model(&pool, EMBED_MODEL)
+            .await
+            .unwrap();
+        rated_titles::set_vector(&pool, outside[0].id, &[0.0, 1.0, 0.0], EMBED_MODEL)
+            .await
+            .unwrap();
+        let svc = ForYouService::default();
+        let mut lists = Vec::new();
+        for (user, basis) in [(A, 3), (B, 4)] {
+            let r = svc.get(&pool, user).await.unwrap();
+            assert_eq!(r.basis, basis, "{user:?}");
+            lists.push(r.ids);
+        }
+        let first = |ids: &[i64], a, b| {
+            let pos = |id| ids.iter().position(|i| *i == id).unwrap();
+            pos(a) < pos(b)
+        };
+        assert!(first(&lists[0], x, y), "{lists:?}");
+        assert!(first(&lists[1], y, x), "{lists:?}");
+        // What one has seen stays on the other's list.
+        for (imdb, seen_by) in [("tt4", 0), ("tt1", 0), ("tt5", 1)] {
+            let id = id_of(&pool, imdb).await;
+            assert!(!lists[seen_by].contains(&id), "{imdb}: {lists:?}");
+            assert!(lists[1 - seen_by].contains(&id), "{imdb}: {lists:?}");
+        }
+        assert_eq!(svc.vector_builds(), 1, "the vectors are shared");
+    }
+
+    /// Everything that can change one person's list: a rating, a mark, and an episode
+    /// noticed on their Plex.
+    async fn change_everything(pool: &SqlitePool, user: UserId, svc: &ForYouService) -> usize {
+        let mut seen = 0;
+        let mut look = svc.computations();
+        let scan = |episodes| WatchRecord {
+            key: "tt4".into(),
+            played: 10,
+            episodes: Some(episodes),
+            played_at: 60,
+            film: false,
+        };
+        for step in 0..4 {
+            match step {
+                0 => user_data::set_rating(pool, user, "tt2", 7).await.unwrap(),
+                1 => watch_state::set_manual(pool, user, "tt9", WatchStatus::Watched)
+                    .await
+                    .unwrap(),
+                n => {
+                    // The second scan has one episode more, which only moves `arrived_at`.
+                    watch_state::replace_plex(pool, user, &[scan(8 + n)], 100 * n)
+                        .await
+                        .unwrap();
+                }
+            }
+            svc.get(pool, A).await.unwrap();
+            seen += usize::from(svc.computations() > look);
+            look = svc.computations();
+        }
+        seen
+    }
+
+    #[tokio::test]
+    async fn another_persons_change_does_not_recompute_mine() {
+        let (pool, _dir) = fresh_pool().await;
+        opposite_tastes(&pool).await;
+        let svc = ForYouService::default();
+        let before = svc.get(&pool, A).await.unwrap();
+        assert_eq!(change_everything(&pool, B, &svc).await, 0);
+        // The changes above fall within one second, so give B a later rating date too.
+        sqlx::query("UPDATE user_ratings SET rated_at = '2999-01-01' WHERE user_id = 2")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(svc.get(&pool, A).await.unwrap(), before);
+        assert_eq!(svc.computations(), 1);
+        // The same changes, made by A, each count.
+        assert_eq!(change_everything(&pool, A, &svc).await, 4);
+    }
+
+    #[tokio::test]
+    async fn warm_prepares_everyone_and_forgets_the_removed() {
+        let (pool, _dir) = fresh_pool().await;
+        opposite_tastes(&pool).await;
+        let svc = ForYouService::default();
+        svc.warm(&pool).await;
+        assert_eq!(svc.computations(), 2);
+        svc.get(&pool, A).await.unwrap();
+        svc.get(&pool, B).await.unwrap();
+        assert_eq!(svc.computations(), 2, "both were ready");
+
+        sqlx::query("DELETE FROM users WHERE id = 2")
+            .execute(&pool)
+            .await
+            .unwrap();
+        svc.warm(&pool).await;
+        let kept: Vec<UserId> = svc.cache.lock().await.results.keys().copied().collect();
+        assert_eq!(kept, [A]);
     }
 }

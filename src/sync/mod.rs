@@ -841,7 +841,7 @@ mod orchestrator_tests {
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         }
         assert_eq!(for_you.computations(), 1, "computed with no request");
-        for_you.get(&p).await.unwrap();
+        for_you.get(&p, UserId::OWNER).await.unwrap();
         assert_eq!(for_you.computations(), 1, "the request reuses it");
     }
 }

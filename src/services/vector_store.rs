@@ -117,7 +117,10 @@ mod tests {
         let ask = AskEngine::new(pool.clone(), None, None, Some(vec![1.0, 0.0]))
             .with_vectors(Arc::clone(&store));
 
-        for_you.get(&pool).await.unwrap();
+        for_you
+            .get(&pool, crate::db::users::UserId::OWNER)
+            .await
+            .unwrap();
         assert_eq!(store.loads(), 1);
         let similar = ask.similar(1, None).await.unwrap();
         assert_eq!(similar.ids, vec![2, 3], "answered from the vectors");
