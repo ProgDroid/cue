@@ -18,3 +18,5 @@ workers. The scratch folders come to 1-1.5 GB each and C: is nearly full: delete
 
 With builds this fast, breaking a query on purpose in a scratch copy to see a test fail is cheap
 (about 8 s each), and it found six places in the accounts work where no test would have noticed a leak. See [[cue-ship-check-measure]].
+
+**Every local test run leaves about 275 folders (some 100 MB) in the Windows Temp folder** (`.tmp` plus six characters, holding `test.db` or `t.db`): the database pool still holds the file when the temporary folder is dropped. They had reached 14 GB on 2026-12-21. Until the bead "tests leave their temporary databases behind" is done, delete them after a session with many runs.
