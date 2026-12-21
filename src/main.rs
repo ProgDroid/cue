@@ -37,6 +37,29 @@ async fn main() -> std::io::Result<()> {
     let pool = cue::db::init_pool(&cfg.database_url)
         .await
         .map_err(std::io::Error::other)?;
+
+    // A command for whoever runs the server, instead of starting it.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some((command, rest)) = args.split_first() {
+        let result = if command == "reset-account" {
+            cue::reset::run(&pool, rest).await
+        } else {
+            Err(anyhow::anyhow!(
+                "unknown command '{command}'; there is only 'reset-account'"
+            ))
+        };
+        return match result {
+            Ok(text) => {
+                println!("{text}");
+                Ok(())
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        };
+    }
+
     let inserted = cue::db::seed::seed_if_empty(&pool)
         .await
         .map_err(std::io::Error::other)?;

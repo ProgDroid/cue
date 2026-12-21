@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use actix_web::dev::ServiceResponse;
 use actix_web::http::{Method, StatusCode};
-use actix_web::{body::MessageBody, test, web, App};
+use actix_web::{body::MessageBody, test, web, App, HttpResponse};
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
 
@@ -36,7 +36,10 @@ macro_rules! app {
                 .app_data(web::Data::new(Throttles::default()))
                 .app_data(web::Data::new(Arc::new(ForYouService::default())))
                 .app_data(web::Data::new(runner))
-                .configure(routes::configure),
+                .configure(routes::configure)
+                .default_service(web::to(|| async {
+                    HttpResponse::Ok().body("the app page")
+                })),
         )
         .await
     }};
@@ -103,7 +106,7 @@ macro_rules! send {
 }
 
 /// Every route but the three open ones.
-const CLOSED: [(Method, &str); 21] = [
+const CLOSED: [(Method, &str); 26] = [
     (Method::GET, "/api/session"),
     (Method::DELETE, "/api/session"),
     (Method::DELETE, "/api/sessions"),
@@ -123,6 +126,11 @@ const CLOSED: [(Method, &str); 21] = [
     (Method::GET, "/api/titles/1/poster"),
     (Method::GET, "/api/titles/1/backdrop"),
     (Method::POST, "/api/import/ratings"),
+    (Method::GET, "/api/users"),
+    (Method::POST, "/api/users"),
+    (Method::PUT, "/api/users/2/password"),
+    (Method::PUT, "/api/users/2/admin"),
+    (Method::DELETE, "/api/users/2"),
     // Not routes at all, and the open ones under other methods.
     (Method::GET, "/api/nonsense"),
     (Method::GET, "/api/setup"),
@@ -161,6 +169,7 @@ async fn the_table_above_names_real_routes() {
     for (method, path) in CLOSED {
         // A new session each time: two of these end it.
         let auth = sign_in(&pool, A).await;
+        sign_in(&pool, B).await;
         let a = send!(&app, method.clone(), path, &[auth], Value::Null).await;
         let known = !["/api/nonsense", "/api/setup"].contains(&path);
         // There is no title 1, so those answer 404 as well; the rest must not.
@@ -624,4 +633,171 @@ async fn plays_synced_before_the_first_account_wait_for_it() {
         assert_eq!(list.status, StatusCode::OK.as_u16());
         assert_eq!(list.body[0]["status"], status);
     }
+}
+
+/// The names, and whether each is an admin, as `GET /api/users` lists them.
+fn people(a: &Answer) -> Vec<(i64, String, bool)> {
+    let person = |p: &Value| {
+        (
+            p["id"].as_i64().unwrap(),
+            p["name"].as_str().unwrap().to_string(),
+            p["admin"].as_bool().unwrap(),
+        )
+    };
+    a.body.as_array().unwrap().iter().map(person).collect()
+}
+
+#[actix_web::test]
+async fn an_admin_manages_people() {
+    let (pool, _dir) = fresh_pool().await;
+    ana_and_bo(&pool).await;
+    let app = app!(pool);
+    let ana = [sign_in(&pool, A).await];
+    let bo = [sign_in(&pool, B).await];
+
+    let add = |name: &str, password: &str| login(name, password);
+    let r = send!(
+        &app,
+        Method::POST,
+        "/api/users",
+        &ana,
+        add(" Cy ", PASSWORD)
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.body),
+        (201, json!({ "id": 3, "name": "Cy", "admin": false }))
+    );
+    for (body, status, error) in [
+        (add("cy", PASSWORD), 409, "name_taken"),
+        (add("", PASSWORD), 400, "invalid_name"),
+        (add("Di", "short"), 400, "invalid_password"),
+    ] {
+        let r = send!(&app, Method::POST, "/api/users", &ana, body).await;
+        assert_eq!((r.status, &r.body["error"]), (status, &json!(error)));
+    }
+    let cy = send!(
+        &app,
+        Method::POST,
+        "/api/session",
+        &[],
+        login("Cy", PASSWORD)
+    )
+    .await;
+    assert_eq!(cy.body["mustChange"], true);
+
+    // A reset signs Bo out and gives a password to replace.
+    let path = "/api/users/2/password";
+    let new = json!({ "password": "a reset password" });
+    let r = send!(&app, Method::PUT, path, &ana, new).await;
+    assert_eq!(r.status, 204);
+    let r = send!(&app, Method::GET, "/api/session", &bo, Value::Null).await;
+    assert_eq!(r.status, 401);
+    let bo = login("Bo", "a reset password");
+    let r = send!(&app, Method::POST, "/api/session", &[], bo).await;
+    assert_eq!((r.status, &r.body["mustChange"]), (200, &json!(true)));
+
+    let yes = || json!({ "admin": true });
+    let no = || json!({ "admin": false });
+    let new = || json!({ "password": "whatever it is" });
+    for (method, path, body, status, error) in [
+        (Method::PUT, "/api/users/1/admin", no(), 409, "last_admin"),
+        (
+            Method::DELETE,
+            "/api/users/1",
+            Value::Null,
+            409,
+            "feeds_account",
+        ),
+        (
+            Method::PUT,
+            "/api/users/1/password",
+            new(),
+            409,
+            "use_password_change",
+        ),
+        (
+            Method::PUT,
+            path,
+            json!({ "password": "short" }),
+            400,
+            "invalid_password",
+        ),
+        (
+            Method::PUT,
+            "/api/users/2/admin",
+            json!({}),
+            400,
+            "invalid_body",
+        ),
+        (
+            Method::PUT,
+            "/api/users/9/password",
+            new(),
+            404,
+            "not_found",
+        ),
+        (Method::PUT, "/api/users/9/admin", yes(), 404, "not_found"),
+        (
+            Method::DELETE,
+            "/api/users/9",
+            Value::Null,
+            404,
+            "not_found",
+        ),
+    ] {
+        let r = send!(&app, method.clone(), path, &ana, body).await;
+        assert_eq!(
+            (r.status, &r.body["error"]),
+            (status, &json!(error)),
+            "{method} {path}"
+        );
+    }
+    let r = send!(&app, Method::PUT, "/api/users/2/admin", &ana, yes()).await;
+    assert_eq!(r.status, 204);
+    let r = send!(&app, Method::DELETE, "/api/users/3", &ana, Value::Null).await;
+    assert_eq!(r.status, 204);
+    let r = send!(&app, Method::GET, "/api/users", &ana, Value::Null).await;
+    assert_eq!(
+        people(&r),
+        [(1, "Ana".into(), true), (2, "Bo".into(), true)]
+    );
+}
+
+#[actix_web::test]
+async fn nobody_else_can_manage_people() {
+    let (pool, _dir) = fresh_pool().await;
+    ana_and_bo(&pool).await;
+    let app = app!(pool);
+    let bo = [sign_in(&pool, B).await];
+    let before = users::list(&pool).await.unwrap();
+    let hashes = || sqlx::query_scalar::<_, String>("SELECT password_hash FROM users ORDER BY id");
+    let hashes_before = hashes().fetch_all(&pool).await.unwrap();
+    for (method, path, body) in [
+        (Method::GET, "/api/users", Value::Null),
+        (Method::POST, "/api/users", login("Eve", PASSWORD)),
+        (
+            Method::PUT,
+            "/api/users/1/password",
+            json!({ "password": PASSWORD }),
+        ),
+        (
+            Method::PUT,
+            "/api/users/2/password",
+            json!({ "password": PASSWORD }),
+        ),
+        (Method::PUT, "/api/users/1/admin", json!({ "admin": false })),
+        (Method::PUT, "/api/users/2/admin", json!({ "admin": true })),
+        (Method::DELETE, "/api/users/1", Value::Null),
+        (Method::DELETE, "/api/users/2", Value::Null),
+    ] {
+        let r = send!(&app, method.clone(), path, &bo, body).await;
+        assert_eq!(
+            (r.status, r.body),
+            (403, json!({ "error": "admin_only" })),
+            "{method} {path}"
+        );
+    }
+    assert_eq!(users::list(&pool).await.unwrap(), before);
+    assert_eq!(hashes().fetch_all(&pool).await.unwrap(), hashes_before);
 }

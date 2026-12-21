@@ -4,6 +4,7 @@ pub mod db;
 pub mod http;
 pub mod import;
 pub mod models;
+pub mod reset;
 pub mod routes;
 pub mod services;
 pub mod static_files;

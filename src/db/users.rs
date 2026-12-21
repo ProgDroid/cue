@@ -183,6 +183,39 @@ pub async fn set_password(
     Ok(())
 }
 
+/// Give an account a new name and password, make it an admin, and sign it out everywhere.
+/// For the `reset-account` command; an account nobody has claimed becomes claimed.
+///
+/// # Errors
+/// `NotFound`, `NameTaken`, or an error if a query fails (nothing changes then).
+pub async fn take_over(
+    pool: &SqlitePool,
+    id: UserId,
+    name: &str,
+    hash: &str,
+) -> Result<(), AccountError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let done = sqlx::query(
+        "UPDATE users SET name = ?, name_key = ?, password_hash = ?, is_admin = 1, must_change = 1
+         WHERE id = ?",
+    )
+    .bind(name)
+    .bind(name_key(name))
+    .bind(hash)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    if done.rows_affected() == 0 {
+        return Err(AccountError::NotFound);
+    }
+    sqlx::query("DELETE FROM sessions WHERE user_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Fails unless `id` exists and an admin remains without it.
 async fn admin_remains_without(
     tx: &mut Transaction<'_, Sqlite>,

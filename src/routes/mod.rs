@@ -6,6 +6,7 @@ pub mod import;
 pub mod session;
 pub mod sync;
 pub mod user_data;
+pub mod users;
 pub mod watch;
 
 #[cfg(test)]
@@ -46,6 +47,23 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                     .app_data(user_data::rating_json_config())
                     .route(web::put().to(session::change_password)),
             )
+            .service(
+                web::resource("/users")
+                    .app_data(user_data::rating_json_config())
+                    .route(web::get().to(users::list))
+                    .route(web::post().to(users::add)),
+            )
+            .service(
+                web::resource("/users/{id}/password")
+                    .app_data(user_data::rating_json_config())
+                    .route(web::put().to(users::reset_password)),
+            )
+            .service(
+                web::resource("/users/{id}/admin")
+                    .app_data(user_data::rating_json_config())
+                    .route(web::put().to(users::set_admin)),
+            )
+            .route("/users/{id}", web::delete().to(users::remove))
             .route("/catalogue", web::get().to(catalogue::get_catalogue))
             .route("/titles/{id}", web::get().to(catalogue::get_title))
             .route("/for-you", web::get().to(for_you::get_for_you))
