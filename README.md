@@ -1,17 +1,18 @@
 # cue
 
-A self-hosted, single-user media-discovery app: it ingests your library (Plex)
+A self-hosted media-discovery app for one household: it ingests your library (Plex)
 and what's on your streaming services (Movie-of-the-Night), then lets you browse
-and ask for recommendations in natural language. **Backend:** Rust + Actix-web +
+and ask for recommendations in natural language. Everybody has their own account,
+with their own ratings, statuses and recommendations. **Backend:** Rust + Actix-web +
 SQLx + SQLite. **Frontend:** Vue 3 + TypeScript + Pinia, served as static files
 by the same container that runs the API.
 
 > [!WARNING]
-> cue has **no authentication** — it is built for single-user, localhost use
-> (`BIND_ADDR` defaults to `127.0.0.1`). Every endpoint, including the write,
-> import, and sync endpoints, is unauthenticated. **Do not expose it directly to
-> a network or the internet.** Put it behind a reverse proxy that handles auth
-> (or a VPN/Tailscale) if you need to reach it from another machine.
+> cue asks for a name and password, but it does not encrypt the connection itself.
+> **Over plain `http`, others on the same network could read your password.** To use
+> it from another machine, put it behind a reverse proxy with HTTPS, or a VPN such as
+> Tailscale. The proxy must send `X-Forwarded-Proto`, so that cue marks its cookie as
+> HTTPS-only.
 
 ## Quickstart (Docker)
 
@@ -29,12 +30,50 @@ cue ships as a single container that serves the Vue build alongside the REST API
    `docker-compose.yml` builds the image locally by default and publishes the app
    on `127.0.0.1:8080`. The SQLite database lives in the `cue-data` named volume.
 
+3. Open it and **create your account straight away**. Until the first account exists,
+   whoever opens cue first can make it, and that account is the admin.
+
 To run the **published image** instead of building locally, edit
 `docker-compose.yml`: comment out `build: .` and use
 `image: ghcr.io/progdroid/cue:latest`.
 
 The container has a `HEALTHCHECK` on `/api/health`, so `docker ps` shows health
 and `restart: unless-stopped` recovers a wedged process.
+
+## Accounts
+
+- The first account is an admin. Admins add other people under **Settings**, with a
+  first password that each person replaces when they sign in. Only admins see the list
+  of people and **Sync now**.
+- For now the Plex token and AniList name in the server's configuration belong to the
+  first account: its plays, statuses and scores come from there, so it cannot be
+  removed. Other people rate and mark titles by hand, or import their IMDb ratings.
+- A device stays signed in for 90 days after its last visit. Changing a password signs
+  out the other devices.
+- After five wrong passwords for one name, each further try has to wait, up to a minute.
+
+**Forgotten the admin password, or did somebody else make the first account?** Run this
+on the server:
+
+```sh
+docker compose exec cue cue reset-account              # lists the accounts
+docker compose exec cue cue reset-account 1 "Your name"  # prints a new password
+```
+
+### Updating from a version without accounts
+
+**Copy the database first.** This update changes it, and an older image refuses to open
+it afterwards, so the copy is the only way back:
+
+```sh
+docker compose stop cue
+docker compose cp cue:/data ./cue-backup    # check that it holds cue.db
+docker compose pull && docker compose up -d
+```
+
+Then open cue and create your account at once. It gets all the ratings and statuses
+already there. Treat copies of the database as private: they hold everybody's data and
+password hashes.
 
 ## Configuration
 
@@ -53,7 +92,7 @@ All configuration is via environment variables. For Docker, put them in `.env`
 | `PLEX_WEB_URL` | optional | `PLEX_URL` | Browser-facing Plex base URL for the **"Watch on Plex"** detail links. Set only when the browser can't reach `PLEX_URL` directly (e.g. `PLEX_URL` is a Docker-internal host); otherwise it defaults to `PLEX_URL`. |
 | `REGION` | optional | `gb` | ISO-3166 alpha-2 country for Movie-of-the-Night (e.g. `gb`, `us`). |
 | `SYNC_CRON` | optional | `0 0 3 * * *` | **6-field** cron (`sec min hour dom mon dow`) for the scheduled sync. Validated at startup. |
-| `ANILIST_USERNAME` | optional | — | Your AniList user name. Each sync reads your own anime scores from your list (no login, so the profile must not be private), averages the seasons of a show, and fills in titles you have not rated in cue or through the IMDb import. |
+| `ANILIST_USERNAME` | optional | — | The first account's AniList user name. Each sync reads its anime scores from the list (no login, so the profile must not be private), averages the seasons of a show, and fills in titles not rated in cue or through the IMDb import. |
 | `ASK_MODEL` | optional | `claude-sonnet-5` | Claude model to use for ranking. |
 
 All keys are **server-side only** and are never serialized to the client. Missing
