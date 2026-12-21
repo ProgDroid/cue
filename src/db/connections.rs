@@ -80,6 +80,8 @@ pub enum Problem {
     NotStored,
     /// The token was replaced before cue knew whose profile this was: see `LOST`.
     ProfileLost,
+    /// The server's own token may not switch to other profiles.
+    SwitchRefused,
 }
 
 impl Problem {
@@ -105,6 +107,7 @@ impl Problem {
             Self::TooSlow => "too_slow",
             Self::NotStored => "not_stored",
             Self::ProfileLost => "profile_lost",
+            Self::SwitchRefused => "switch_refused",
         }
     }
 }
@@ -239,16 +242,22 @@ pub async fn set_token_owner(
     for (key, value) in [(TOKEN_HASH, hash), (TOKEN_ID, id)] {
         app_meta::set_in(&mut tx, key, value).await?;
     }
-    let (account, label) = if same {
-        (id, name)
+    if same {
+        sqlx::query(
+            "UPDATE connections SET account = ?, label = ?
+             WHERE source = 'plex' AND account = ''",
+        )
+        .bind(id)
+        .bind(name)
     } else {
-        (LOST, "unknown profile")
-    };
-    sqlx::query(
-        "UPDATE connections SET account = ?, label = ? WHERE source = 'plex' AND account = ''",
-    )
-    .bind(account)
-    .bind(label)
+        sqlx::query(
+            "UPDATE connections SET account = ?, label = 'unknown profile', error = ?,
+                    failing_since = COALESCE(failing_since, unixepoch())
+             WHERE source = 'plex' AND account = ''",
+        )
+        .bind(LOST)
+        .bind(Problem::ProfileLost.code())
+    }
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -339,19 +348,23 @@ async fn still_current(
     libraries: Option<&str>,
     now: i64,
 ) -> sqlx::Result<bool> {
-    // `read_at` too: a slow nightly read must not undo a newer one made by hand.
+    // `read_at` too: a slow nightly read must not undo a newer one made by hand. The main
+    // profile getting its id ('' until plex.tv has said it) is no change.
     let done = sqlx::query(
         "UPDATE connections
          SET read_at = ?, checked_id = ?, libraries = ?, error = NULL, failing_since = NULL
-         WHERE user_id = ? AND source = ? AND account = ? AND read_at IS ?",
+         WHERE user_id = ? AND source = ? AND read_at IS ?
+           AND (account = ? OR (? AND account = (SELECT value FROM app_meta WHERE key = ?)))",
     )
     .bind(now)
     .bind(checked_id)
     .bind(libraries)
     .bind(c.user)
     .bind(c.source)
-    .bind(&c.account)
     .bind(c.read_at)
+    .bind(&c.account)
+    .bind(c.source == Source::Plex && c.account.is_empty())
+    .bind(TOKEN_ID)
     .execute(conn)
     .await?;
     Ok(done.rows_affected() > 0)

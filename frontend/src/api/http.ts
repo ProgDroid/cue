@@ -13,8 +13,8 @@ const MESSAGES: Record<string, string> = {
   not_found: 'That account no longer exists.',
   admin_only: 'Only an admin can do that.',
   token_refused: "The server's Plex token (PLEX_TOKEN) no longer works. Whoever runs the server has to set a new one.",
-  plex_tv: 'plex.tv did not answer, so nothing has changed. cue tries again every night.',
-  plex_server: 'The Plex server did not answer, so nothing has changed. cue tries again every night.',
+  plex_tv: 'plex.tv did not answer, so nothing has changed.',
+  plex_server: 'The Plex server did not answer, so nothing has changed.',
   open_server: 'The Plex server lets anybody on the network in without signing in, so cue cannot tell profiles apart. '
     + 'In Plex, under Settings > Network, empty the list of addresses allowed without auth.',
   wrong_person: 'The answer was about somebody else, so nothing was stored. Check the name or profile, and connect it again.',
@@ -23,25 +23,39 @@ const MESSAGES: Record<string, string> = {
   not_shared: 'That profile has no access to the Plex server. Share the libraries with it in Plex.',
   no_libraries: 'That profile sees no film or show library on the Plex server.',
   library_missing: 'A Plex library that was there before is missing, so cue kept what it had. If that is right, press Read again.',
-  anilist_down: 'AniList did not answer, so nothing has changed. cue tries again every night.',
-  id_map_down: 'The list that matches anime to titles could not be fetched, so nothing has changed. cue tries again every night.',
+  anilist_down: 'AniList did not answer, so nothing has changed.',
+  id_map_down: 'The list that matches anime to titles could not be fetched, so nothing has changed.',
   no_such_list: 'AniList has no public list by that name. Check the name, and that the profile is not private.',
   empty_list: 'The AniList list is empty now, so cue kept what it had. If that is right, press Save.',
   no_scores: 'The AniList list has no scores any more, so cue kept what it had. If that is right, press Save.',
-  too_slow: 'Reading took too long, so nothing has changed. Try again later.',
-  not_stored: 'What was read could not be saved. cue tries again every night; the server\'s log says more.',
+  too_slow: 'Reading took too long, so nothing has changed.',
+  not_stored: 'What was read could not be saved. The server\'s log says more.',
   profile_lost: 'The server\'s Plex token was replaced before cue knew whose profile this was. '
     + 'Choose the profile again; nothing is lost.',
+  switch_refused: 'Plex does not let cue switch to that profile. '
+    + 'The server\'s Plex token (PLEX_TOKEN) has to belong to the owner of the Plex Home.',
   profile_taken: 'Another account has that profile.',
   changed_meanwhile: 'This was changed somewhere else meanwhile, so nothing was saved. This is how it is now.',
   not_connected: 'There is nothing to read again. Choose a profile first.',
   plex_not_set_up: 'Plex is not set up on this server.',
 }
 
-/** What a code from the server means. Reading Plex again takes an admin. */
+/** What may work the next time without anybody doing anything. */
+const PASSING = new Set(['plex_tv', 'plex_server', 'anilist_down', 'id_map_down', 'too_slow', 'not_stored'])
+
+/** What only an admin can do about Plex, and what to say to others. */
+const FOR_ADMINS = [
+  ['press Read again', 'ask an admin to press Read again'],
+  ['Choose another one', 'Ask an admin to choose another one'],
+  ['Choose the profile again', 'Ask an admin to choose the profile again'],
+  ['Check the name or profile, and connect it again', 'Ask an admin to connect it again'],
+]
+
+/** Why the last nightly read of something connected failed. */
 export function explain(code: string, admin = true): string {
-  const text = MESSAGES[code] ?? 'The last read failed. cue tries again every night.'
-  return admin ? text : text.replace('press Read again', 'ask an admin to press Read again')
+  const text = MESSAGES[code] ?? 'The last read failed.'
+  const full = PASSING.has(code) || !(code in MESSAGES) ? `${text} cue tries again every night.` : text
+  return admin ? full : FOR_ADMINS.reduce((t, [mine, theirs]) => t.replace(mine, theirs), full)
 }
 
 /** A refusal from the server: `code` for the program, `message` for the person. */
@@ -78,7 +92,9 @@ export async function apiError(res: Response): Promise<ApiError> {
     const s = typeof retryAfter === 'number' ? retryAfter : 60
     return new ApiError(code, `Too many tries. Wait ${s} second${s === 1 ? '' : 's'}, then try again.`)
   }
-  return new ApiError(code, MESSAGES[code] ?? `Request failed (HTTP ${res.status})`)
+  // Nothing is connected by what failed, so nothing is tried again at night.
+  const later = PASSING.has(code) ? ' Try again later.' : ''
+  return new ApiError(code, code in MESSAGES ? MESSAGES[code] + later : `Request failed (HTTP ${res.status})`)
 }
 
 /**

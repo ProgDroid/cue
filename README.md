@@ -53,7 +53,8 @@ and `restart: unless-stopped` recovers a wedged process.
     profile that `PLEX_TOKEN` belongs to starts out connected to the first account.
   - *AniList:* everybody enters their own user name under **Settings**. There is no
     login, so the AniList profile must not be private.
-  - What you rate or mark in cue always wins over what these say.
+  - Your own ratings always win over AniList's scores. For watched or not, the newest
+    wins: your mark in cue, a play on Plex, or a change on AniList.
 - If a source of yours fails, Settings says why, and cue keeps what it had. After three
   days your picture in the header gets a mark.
 - A device stays signed in for 90 days after its last visit. Changing a password signs
@@ -65,7 +66,7 @@ on the server:
 
 ```sh
 docker compose exec cue cue reset-account              # lists the accounts and their numbers
-docker compose exec cue cue reset-account 2 "Your name"  # number 2 gets this name and a new password
+docker compose exec cue cue reset-account <number> "Your name"  # a new password and admin rights for that one
 ```
 
 ### A new Plex token
@@ -81,36 +82,42 @@ Network > "List of IP addresses and networks that are allowed without auth"), on
 profile of `PLEX_TOKEN` itself can be read, and no new token of another person is accepted:
 such a server may answer for the wrong person. Settings says so.
 
-### Updating to the version with everybody's own Plex and AniList
+### Updating
 
-**Copy the database first**, as described below; an older image refuses to open it
-afterwards. Leave `PLEX_TOKEN` as it is during this update, so that cue can learn whose it
-is; change it later if you want to. `ANILIST_USERNAME` moves to the first account at the
-first start and is ignored from then on.
-
-### Updating from a version without accounts
-
-**Copy the database first.** This update changes it, and an older image refuses to open
+**Copy the database first.** An update can change it, and an older image refuses to open
 it afterwards, so the copy is the only way back:
 
 ```sh
 docker compose stop cue
-docker compose cp cue:/data ./cue-backup    # check that it holds cue.db
-docker compose pull && docker compose up -d # the published image
+B=cue-backup-2                                # a new name every time
+test ! -e "$B" && docker compose cp cue:/data "./$B" && ls "$B"
+```
+
+This has to list `cue.db`. If it prints nothing, the folder already exists: choose another
+name. Docker would put the new copy *inside* it, and going back would then restore the old
+one. Treat copies as private: they hold everybody's data and password hashes. Then update:
+
+```sh
+docker compose pull && docker compose up -d   # the published image
 # or, if you build it yourself: git pull && docker compose up -d --build
 ```
 
-Then open cue, refresh the page once if it looks like the old version, and create your
-account at once. It gets all the ratings and statuses already there. Treat copies of the database as private: they hold everybody's data and
-password hashes.
+- **From a version without accounts:** open cue, refresh the page once if it looks like
+  the old version, and create your account at once. It gets all the ratings and statuses
+  already there.
+- **To the version with everybody's own Plex and AniList:** leave `PLEX_TOKEN` as it is
+  during the update, so that cue can learn whose it is; change it later if you want to.
+  `ANILIST_USERNAME` moves to the first account at the first start and is ignored from
+  then on.
 
 To go back, put the copy in place of the new database, then start the earlier version:
 its image has a tag of its own, `sha-` and the short commit id.
 
 ```sh
 docker compose stop cue
-docker compose run --rm --user root -v "$PWD/cue-backup":/backup cue \
-  sh -c 'rm -f /data/cue.db* && cp /backup/cue.db* /data/ && chown -R cue:cue /data'
+B=cue-backup-2                                # the copy made before the update
+docker compose run --rm --user root -v "$PWD/$B":/backup cue \
+  sh -c 'test -f /backup/cue.db && rm -f /data/cue.db* && cp /backup/cue.db* /data/ && chown -R cue:cue /data'
 ```
 
 ## Configuration

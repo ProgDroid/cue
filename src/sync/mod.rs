@@ -194,52 +194,12 @@ pub async fn run_sync(
         }
     }
 
-    let merged = merge::merge(fetched);
-    #[allow(clippy::type_complexity)] // three-tuple (id, services, links) is self-documenting here
-    let mut id_services: Vec<(i64, Vec<Service>, Vec<(Service, String)>)> =
-        Vec::with_capacity(merged.len());
-    for m in &merged {
-        let id = store::upsert_title(pool, m).await?;
-        id_services.push((id, m.services.clone(), m.links.clone()));
-    }
-
-    // Reconcile + record only the services whose client succeeded.
-    let mut unique_ok = ok_services.clone();
-    unique_ok.sort_by_key(|s| s.as_str());
-    unique_ok.dedup();
-    for svc in &unique_ok {
-        let desired: Vec<(i64, Option<String>)> = id_services
-            .iter()
-            .filter(|(_, services, _)| services.contains(svc))
-            .map(|(id, _, links)| {
-                let link = links.iter().find(|(s, _)| s == svc).map(|(_, l)| l.clone());
-                (*id, link)
-            })
-            .collect();
-        let count = i64::try_from(desired.len()).unwrap_or(i64::MAX);
-        store::reconcile_service(pool, *svc, &desired).await?;
-        sync_runs::record(pool, svc.as_str(), "ok", count, None).await?;
-    }
-    for (svc, err) in &failures {
-        sync_runs::record(pool, svc.as_str(), "error", 0, Some(err)).await?;
-    }
-
-    // Prune titles that have no membership in any service touched this run
-    // (either successfully reconciled or explicitly failed/protected).
-    // This preserves titles exclusively owned by failed sources (scoped prune)
-    // while removing stale seed/previous data from unrelated services.
-    // Prune only when at least one source succeeded. If every source failed
-    // (a total outage), skip pruning entirely so a transient outage never
-    // empties the catalogue. `all_touched` includes failed sources' services
-    // so their existing titles are never pruned when another source did sync.
-    if !unique_ok.is_empty() {
-        let all_touched: Vec<&str> = unique_ok
-            .iter()
-            .map(|s| s.as_str())
-            .chain(failures.iter().map(|(s, _)| s.as_str()))
-            .collect();
-        let pruned = store::prune_orphans_scoped(pool, &all_touched).await?;
-        tracing::info!("sync pruned {pruned} orphaned titles");
+    if let Err(e) = store_catalogue(pool, fetched, ok_services, &failures).await {
+        // The plays come after it and are not stored either.
+        if let Some(main) = main.filter(|_| ok_sources.iter().any(|(_, plays)| plays.is_some())) {
+            note_failure(pool, &main, Problem::NotStored).await;
+        }
+        return Err(e);
     }
 
     sync_watch_data(pool, &ok_sources, main.as_ref()).await;
@@ -278,6 +238,63 @@ pub async fn run_sync(
     Ok(())
 }
 
+/// Store the titles of the sources that answered (`ok_services`), and record how each did.
+async fn store_catalogue(
+    pool: &SqlitePool,
+    fetched: Vec<FetchedTitle>,
+    ok_services: Vec<Service>,
+    failures: &[(Service, String)],
+) -> anyhow::Result<()> {
+    let merged = merge::merge(fetched);
+    #[allow(clippy::type_complexity)] // three-tuple (id, services, links) is self-documenting here
+    let mut id_services: Vec<(i64, Vec<Service>, Vec<(Service, String)>)> =
+        Vec::with_capacity(merged.len());
+    for m in &merged {
+        let id = store::upsert_title(pool, m).await?;
+        id_services.push((id, m.services.clone(), m.links.clone()));
+    }
+
+    // Reconcile + record only the services whose client succeeded.
+    let mut unique_ok = ok_services;
+    unique_ok.sort_by_key(|s| s.as_str());
+    unique_ok.dedup();
+    for svc in &unique_ok {
+        let desired: Vec<(i64, Option<String>)> = id_services
+            .iter()
+            .filter(|(_, services, _)| services.contains(svc))
+            .map(|(id, _, links)| {
+                let link = links.iter().find(|(s, _)| s == svc).map(|(_, l)| l.clone());
+                (*id, link)
+            })
+            .collect();
+        let count = i64::try_from(desired.len()).unwrap_or(i64::MAX);
+        store::reconcile_service(pool, *svc, &desired).await?;
+        sync_runs::record(pool, svc.as_str(), "ok", count, None).await?;
+    }
+    for (svc, err) in failures {
+        sync_runs::record(pool, svc.as_str(), "error", 0, Some(err)).await?;
+    }
+
+    // Prune titles that have no membership in any service touched this run
+    // (either successfully reconciled or explicitly failed/protected).
+    // This preserves titles exclusively owned by failed sources (scoped prune)
+    // while removing stale seed/previous data from unrelated services.
+    // Prune only when at least one source succeeded. If every source failed
+    // (a total outage), skip pruning entirely so a transient outage never
+    // empties the catalogue. `all_touched` includes failed sources' services
+    // so their existing titles are never pruned when another source did sync.
+    if !unique_ok.is_empty() {
+        let all_touched: Vec<&str> = unique_ok
+            .iter()
+            .map(|s| s.as_str())
+            .chain(failures.iter().map(|(s, _)| s.as_str()))
+            .collect();
+        let pruned = store::prune_orphans_scoped(pool, &all_touched).await?;
+        tracing::info!("sync pruned {pruned} orphaned titles");
+    }
+    Ok(())
+}
+
 /// Store the plays and new episodes of each source that answered.
 ///
 /// Secondary enrichment: an error is logged, never fatal. A source that failed, or that
@@ -287,16 +304,12 @@ pub async fn run_sync(
 async fn sync_watch_data(pool: &SqlitePool, sources: &[Answered<'_>], main: Option<&Connection>) {
     for (src, plays) in sources {
         if let (Some(read), Some(main)) = (plays, main) {
-            if read.libraries.is_empty() {
-                note_failure(pool, main, Problem::NoLibraries).await;
-            } else {
-                match connections::refresh_plex(pool, main, read, now_unix()).await {
-                    Ok(Some(n)) => tracing::info!("sync: {n} titles played on {}", src.name()),
-                    Ok(None) => tracing::info!("sync: the main profile changed meanwhile"),
-                    Err(e) => {
-                        tracing::error!("storing plays from {} failed: {e:#}", src.name());
-                        note_failure(pool, main, Problem::NotStored).await;
-                    }
+            match connections::refresh_plex(pool, main, read, now_unix()).await {
+                Ok(Some(n)) => tracing::info!("sync: {n} titles played on {}", src.name()),
+                Ok(None) => tracing::info!("sync: the main profile changed meanwhile"),
+                Err(e) => {
+                    tracing::error!("storing plays from {} failed: {e:#}", src.name());
+                    note_failure(pool, main, Problem::NotStored).await;
                 }
             }
         }
@@ -658,8 +671,21 @@ mod orchestrator_tests {
             plays: None,
             episode_checks: AtomicUsize::new(0),
         }) as Arc<dyn CatalogueSource>;
-        run_sync(&p, &[plex_fail, motn], None).await.unwrap();
+        let sources = [plex_fail, motn];
+        run_sync(&p, &sources, None).await.unwrap();
         assert_eq!(plex_watch_count(&p).await, 1); // ttOLD survives the outage
+
+        // What went wrong with Plex stays what is shown if MOTN's titles cannot be stored.
+        sqlx::query(
+            "CREATE TRIGGER full BEFORE UPDATE ON titles
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        )
+        .execute(&p)
+        .await
+        .unwrap();
+        run_sync(&p, &sources, None).await.unwrap_err();
+        let main = connections::main_person(&p, None).await.unwrap().unwrap();
+        assert_eq!(main.error.as_deref(), Some("plex_server"));
     }
 
     #[tokio::test]

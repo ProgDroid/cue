@@ -9,7 +9,7 @@
 
 use reqwest::StatusCode;
 
-use super::plex::{status_of, PlexClient};
+use super::plex::{status_of, NoLibraries, PlexClient};
 use crate::db::connections::{PlexRead, Problem};
 
 const CLOUD: &str = "https://plex.tv";
@@ -78,7 +78,9 @@ fn first_name([title, username]: [Option<String>; 2]) -> Option<String> {
 /// What a failed read with the server's own token means.
 #[must_use]
 pub fn owner_problem(e: &anyhow::Error) -> Problem {
-    if status_of(e) == Some(StatusCode::UNAUTHORIZED) {
+    if e.is::<NoLibraries>() {
+        Problem::NoLibraries
+    } else if status_of(e) == Some(StatusCode::UNAUTHORIZED) {
         Problem::TokenRefused
     } else {
         Problem::PlexServer
@@ -268,10 +270,13 @@ impl PlexHome {
         }
         let switched = format!("/api/home/users/{id}/switch");
         let token = self
-            .ask_as_owner(reqwest::Method::POST, &switched, &machine)
-            .await
-            // The list above accepted the token, so it is the switch that was refused.
-            .map_err(|_| Problem::PlexTv)?
+            .ask(reqwest::Method::POST, &switched, &self.token, &machine)
+            .await?
+            .map_err(|status| match status {
+                // The list above accepted the token, so it is the switch that is refused.
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Problem::SwitchRefused,
+                _ => Problem::PlexTv,
+            })?
             .outer("authenticationToken")?;
 
         let as_them = |path| self.ask(reqwest::Method::GET, path, &token, &machine);
@@ -461,8 +466,8 @@ mod tests {
                 assert!(!fake.calls().iter().any(|c| c.starts_with("list ")));
             }
         }
-        // Refused with their token, or for the switch: the server's own still works.
-        for step in ["switch", "whoami", "resources"] {
+        // Refused with their token: the server's own still works.
+        for step in ["whoami", "resources"] {
             let fake = FakePlex::start();
             fake.set(|f| f.trouble(step, Trouble::Status(401)));
             let read = home(&fake).read(BO, None).await;

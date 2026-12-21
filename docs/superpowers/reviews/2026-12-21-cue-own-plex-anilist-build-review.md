@@ -17,7 +17,29 @@ Date: 2026-12-21. Branch `own-plex-anilist`, from 81f5115. An independent review
 
 Each fix has a test that notices when the fix is taken out again.
 
+## Review of the whole branch: found and fixed
+
+It found no way for one person's data to reach, change or remove another's.
+
+| Finding | What happens now |
+|---|---|
+| README: copying the database into the folder of an earlier copy puts it inside, and going back would restore the older one. | The commands refuse a folder that exists. |
+| README said marks in cue always win. The newest wins; only ratings always do. | Corrected. |
+| A connect that failed promised another try at night, which only happens for what is connected. | "Try again later." |
+| Choosing a lost profile again warned that data would be removed; nothing is. | No question then. The loss is shown at once, not after the next night. |
+| A token that sees no library emptied the Plex catalogue (older than this branch). | That source fails, and its titles stay. |
+| A night that failed while storing the catalogue was not shown to the main profile's person. | It is. |
+| The first night's plays were dropped if plex.tv answered in the middle of it. | They are stored. |
+| An out-of-date page replaced somebody's profile without asking. | It asks. |
+| A refused switch was called an outage of plex.tv. | A message of its own: the token has to belong to the owner of the Plex Home. |
+| People who are not admins were told to choose a profile. | They are told to ask an admin. |
+| The password example reset account 2. | `<number>`. |
+
 ## Accepted, with the reason
+
+- **After a lost profile, choosing somebody else's keeps the old plays too.** cue cannot tell whether it is
+  the same person, and removing plays that cannot be read again would be worse. Disconnecting first removes
+  them.
 
 - **An open Plex server, a `PLEX_TOKEN` of somebody who is not the server's owner, and that token then
   revoked:** the server may answer the nightly read as its owner. All three at once is rare; see the

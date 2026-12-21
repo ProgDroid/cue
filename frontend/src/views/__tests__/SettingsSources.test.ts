@@ -174,6 +174,37 @@ describe('Plex in the people list', () => {
     expect(sent()).toEqual([{ call: 'PUT /api/users/1/plex', body: { profile: '101' } }])
   })
 
+  it('asks as well when somebody else has connected them since this page was opened', async () => {
+    const w = await open(true)
+    vi.mocked(window.confirm).mockReturnValue(false)
+    answers['GET /api/plex/profiles'] = [200, PROFILES.map((p) => (p.id === '104' ? { ...p, takenBy: 2 } : p))]
+    await click(w, '[data-test="plex-2"] [data-test="plex-choose"]')
+    await w.get('[data-test="plex-2"] select').setValue('102')
+    await submit(w, 'plex-form')
+    expect(window.confirm).toHaveBeenCalledTimes(1)
+    expect(sent()).toEqual([])
+  })
+
+  it('does not threaten to remove anything when a lost profile is chosen again', async () => {
+    people[0].plex = link('unknown profile', 'profile_lost')
+    const w = await open(true)
+    answers['PUT /api/users/1/plex'] = [200, { films: 3, shows: 1 }]
+    expect(w.get('[data-test="plex-problem"]').text()).toContain('nothing is lost')
+    await click(w, '[data-test="plex-1"] [data-test="plex-choose"]')
+    await w.get('[data-test="plex-1"] select').setValue('104')
+    await submit(w, 'plex-form')
+    expect(window.confirm).not.toHaveBeenCalled()
+    expect(sent()).toHaveLength(1)
+  })
+
+  it('names whose Plex each button is about', async () => {
+    const w = await open(true)
+    const names = (n: number) =>
+      w.get(`[data-test="plex-${n}"]`).findAll('button').map((b) => b.attributes('aria-label'))
+    expect(names(1)).toEqual(['Change: Plex for Ana', 'Read again: Plex for Ana', 'Disconnect: Plex for Ana'])
+    expect(names(2)).toEqual(['Connect: Plex for Bo'])
+  })
+
   it('disconnects after a yes only', async () => {
     const w = await open(true)
     answers['DELETE /api/users/1/plex'] = [204, null]
@@ -337,15 +368,36 @@ describe('one\'s own account', () => {
     expect((w.get('input[name="anilist"]').element as HTMLInputElement).value).toBe('nobody')
   })
 
-  it.each([[true, 'press Read again.'], [false, 'ask an admin to press Read again.']])(
-    'tells an admin (%s) what to do about a missing library', async (admin, words) => {
-      own.plex = link('Bo (tv)', 'library_missing')
+  it.each([
+    [true, 'library_missing', 'press Read again.'],
+    [false, 'library_missing', 'ask an admin to press Read again.'],
+    [true, 'profile_gone', 'Choose another one'],
+    [false, 'profile_gone', 'Ask an admin to choose another one'],
+    [false, 'profile_lost', 'Ask an admin to choose the profile again'],
+    [false, 'wrong_person', 'Ask an admin to connect it again.'],
+  ])(
+    'tells an admin (%s) what to do about %s', async (admin, code, words) => {
+      own.plex = link('Bo (tv)', code)
       const w = await open(admin)
       expect(w.get('[data-test="own-plex-problem"]').text()).toContain(words)
     })
 })
 
 describe('words', () => {
+  it('promises another try at night only for what is connected', async () => {
+    own = { plexAvailable: false, plex: null, anilist: null }
+    const w = await open(false)
+    answers['PUT /api/connections/anilist'] = [409, { error: 'anilist_down' }]
+    await w.get('input[name="anilist"]').setValue('ana')
+    await submit(w, 'anilist-form')
+    expect(w.get('[data-test="own-sources"] [role="alert"]').text())
+      .toBe('AniList did not answer, so nothing has changed. Try again later.')
+    for (const code of ['plex_tv', 'plex_server', 'anilist_down', 'id_map_down', 'not_stored', 'too_slow']) {
+      expect(explain(code)).toMatch(/ cue tries again every night[.]$/)
+      expect(explain(code)).not.toContain('Try again later')
+    }
+  })
+
   it('has some for every code the server uses, and for one it does not know', async () => {
     const fallback = explain('something_new')
     expect(fallback).toBe('The last read failed. cue tries again every night.')

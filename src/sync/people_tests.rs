@@ -289,6 +289,11 @@ async fn a_token_replaced_before_plex_tv_ever_answered_is_noticed() {
     w.night("nobodys").await;
     let error = w.error(A, Source::Plex).await;
     assert_eq!(error.as_deref(), Some("token_refused"));
+    // Known as soon as plex.tv says it is somebody else's, not only after a night.
+    w.people("bos").check_token().await.unwrap();
+    let lost = w.link(A, Source::Plex).await;
+    assert_eq!(lost.error.as_deref(), Some("profile_lost"));
+    assert!(lost.failing_since.is_some());
     w.night("bos").await;
     assert_eq!(w.rows(A).await, ANAS);
     let error = w.error(A, Source::Plex).await;
@@ -361,6 +366,78 @@ async fn what_cannot_be_stored_is_a_failure_people_see() {
     assert_eq!((w.rows(A).await, w.rows(B).await), (a, b));
 }
 
+/// The catalogue is stored before the plays, and may be what fails.
+#[actix_web::test]
+async fn a_catalogue_that_cannot_be_stored_is_a_failure_people_see() {
+    let w = World::new().await;
+    sqlx::query(
+        "CREATE TRIGGER full BEFORE INSERT ON titles
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    )
+    .execute(&w.pool)
+    .await
+    .unwrap();
+    w.night("owner").await;
+    let error = w.error(A, Source::Plex).await;
+    assert_eq!(error.as_deref(), Some("not_stored"));
+}
+
+/// The first night starts while plex.tv is down, and learns whose the token is half-way.
+#[actix_web::test]
+async fn a_night_keeps_its_plays_when_the_main_profile_gets_its_id_meanwhile() {
+    let w = World::new().await;
+    let people = w.people("owner");
+    let hash = token_hash("owner");
+    connections::assume_token(&w.pool, &hash).await.unwrap();
+    let begun = connections::main_person(&w.pool, Some(&hash)).await;
+    let begun = begun.unwrap().unwrap();
+    people.check_token().await.unwrap();
+    let read = PlexRead {
+        records: vec![],
+        libraries: "1,2".into(),
+    };
+    let stored = connections::refresh_plex(&w.pool, &begun, &read, 100).await;
+    assert_eq!(stored.unwrap(), Some(0));
+    assert_eq!(w.link(A, Source::Plex).await.account, ANA);
+    // But not once it has been read since, or is another profile.
+    let late = connections::refresh_plex(&w.pool, &begun, &read, 101).await;
+    assert_eq!(late.unwrap(), None);
+    people.connect_plex(A, Some(CY)).await.unwrap();
+    sqlx::query("UPDATE connections SET read_at = NULL")
+        .execute(&w.pool)
+        .await
+        .unwrap();
+    let late = connections::refresh_plex(&w.pool, &begun, &read, 102).await;
+    assert_eq!(late.unwrap(), None);
+    // Nor does a read of another profile count as one of the main profile.
+    let cys = w.link(A, Source::Plex).await;
+    sqlx::query("UPDATE connections SET account = ?")
+        .bind(ANA)
+        .execute(&w.pool)
+        .await
+        .unwrap();
+    let late = connections::refresh_plex(&w.pool, &cys, &read, 103).await;
+    assert_eq!(late.unwrap(), None);
+}
+
+/// The token of somebody in the Plex Home who may not switch to others.
+#[actix_web::test]
+async fn a_refused_switch_is_no_outage() {
+    let w = World::new().await;
+    let people = w.people("owner");
+    people.connect_plex(B, Some(BO)).await.unwrap();
+    for (status, code) in [
+        (401, "switch_refused"),
+        (403, "switch_refused"),
+        (500, "plex_tv"),
+    ] {
+        w.plex.set(|f| f.trouble("switch", Trouble::Status(status)));
+        w.night("owner").await;
+        let error = w.error(B, Source::Plex).await;
+        assert_eq!(error.as_deref(), Some(code), "{status}");
+    }
+}
+
 #[actix_web::test]
 async fn a_failure_that_cannot_be_noted_stops_nothing() {
     let w = World::new().await;
@@ -386,9 +463,17 @@ async fn a_main_profile_without_libraries_is_a_failure() {
     w.plex.set(|f| f.person(ANA).shows = vec![("tt2", 5, 10)]);
     w.night("owner").await;
     let before = w.rows(A).await;
+    let titles = || async {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM titles")
+            .fetch_one(&w.pool)
+            .await
+            .unwrap()
+    };
+    let there = titles().await;
     w.plex.set(|f| f.person(ANA).libraries = vec![]);
     w.night("owner").await;
     assert_eq!(w.rows(A).await, before);
+    assert_eq!(titles().await, there, "nor is the catalogue emptied");
     let error = w.error(A, Source::Plex).await;
     assert_eq!(error.as_deref(), Some("no_libraries"));
 }

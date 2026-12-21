@@ -147,6 +147,7 @@ pub async fn import_ratings(
 ///
 /// # Errors
 /// Returns an error if any query or the transaction fails.
+#[cfg(test)]
 pub async fn replace_anilist_ratings(
     pool: &SqlitePool,
     user: UserId,

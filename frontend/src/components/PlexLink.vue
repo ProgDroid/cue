@@ -4,13 +4,20 @@
       <span v-if="link">Plex: <strong>{{ link.label }}</strong> · {{ lastRead(link) }}</span>
       <span v-else>Plex: not connected</span>
       <div class="acct__actions plex__actions">
-        <button v-if="available" type="button" data-test="plex-choose" :disabled="busy !== ''" @click="choose">
+        <button
+          v-if="available" type="button" data-test="plex-choose" :disabled="busy !== ''"
+          :aria-label="about(link ? 'Change' : 'Connect')" @click="choose"
+        >
           {{ link ? 'Change' : 'Connect' }}
         </button>
         <button
-          v-if="link && available" type="button" data-test="plex-again" :disabled="busy !== ''" @click="read(null)"
+          v-if="link && available" type="button" data-test="plex-again" :disabled="busy !== ''"
+          :aria-label="about('Read again')" @click="read(null)"
         >Read again</button>
-        <button v-if="link" type="button" data-test="plex-leave" :disabled="busy !== ''" @click="disconnect">
+        <button
+          v-if="link" type="button" data-test="plex-leave" :disabled="busy !== ''"
+          :aria-label="about('Disconnect')" @click="disconnect"
+        >
           Disconnect
         </button>
       </div>
@@ -59,6 +66,9 @@ const error = ref('')
 // A night that failed since: what came in before is old news.
 watch(() => link.value?.error, (problem) => { if (problem) done.value = '' })
 
+/** Every row has these buttons, so say whose they are to whoever cannot see it. */
+const about = (what: string) => `${what}: Plex for ${props.person.name}`
+
 /** Why a profile cannot be picked, as it stands after its name. */
 function obstacle(p: Profile): string {
   if (p.takenBy !== null && p.takenBy !== props.person.id) {
@@ -102,8 +112,11 @@ const read = (profile: string | null) => attempt('Reading from Plex…', async (
 
 async function connect(): Promise<void> {
   const current = profiles.value?.find((p) => p.takenBy === props.person.id)?.id
-  // Choosing the same profile again removes nothing.
-  if (link.value && chosen.value !== current && !window.confirm(removes('Plex', props.person.name))) return
+  // Choosing the same profile again removes nothing, nor does choosing one after theirs was
+  // lost. Somebody else may have connected them since this page was opened.
+  const replaces = (link.value !== null || current !== undefined)
+    && chosen.value !== current && link.value?.error !== 'profile_lost'
+  if (replaces && !window.confirm(removes('Plex', props.person.name))) return
   await read(chosen.value)
 }
 

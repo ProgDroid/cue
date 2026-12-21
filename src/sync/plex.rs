@@ -187,6 +187,11 @@ pub fn parse_machine_id(json: &str) -> anyhow::Result<Option<String>> {
     Ok(parsed.media_container.machine_identifier)
 }
 
+/// The token sees no film or show library. An answer without titles would empty the catalogue.
+#[derive(Debug, thiserror::Error)]
+#[error("the Plex server shows no film or show library")]
+pub(super) struct NoLibraries;
+
 /// Live Plex client (raw HTTP — fetches sections then items).
 pub struct PlexClient {
     client: reqwest::Client,
@@ -298,6 +303,9 @@ impl CatalogueSource for PlexClient {
     /// Read each film and show library once; its listing holds the titles and the plays.
     async fn fetch(&self) -> anyhow::Result<Fetched> {
         let keys = self.sections().await?;
+        if keys.is_empty() {
+            return Err(NoLibraries.into());
+        }
         let mut titles = Vec::new();
         let mut records = Vec::new();
         for key in &keys {

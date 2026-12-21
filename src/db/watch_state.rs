@@ -235,6 +235,7 @@ struct Before {
 ///
 /// # Errors
 /// Returns an error if any query fails (nothing is replaced then).
+#[cfg(test)]
 pub async fn replace_plex(
     pool: &SqlitePool,
     user: UserId,
@@ -367,6 +368,7 @@ fn plex_mark(r: &WatchRecord, prev: Option<&Before>) -> Option<Mark> {
 ///
 /// # Errors
 /// Returns an error if any query fails (nothing is replaced then).
+#[cfg(test)]
 pub async fn replace_anilist(
     pool: &SqlitePool,
     user: UserId,
