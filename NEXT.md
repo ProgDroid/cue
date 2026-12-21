@@ -5,16 +5,16 @@ Watch status is live on your server. Each title is now Not seen, In progress or 
 a finished show comes back only when there is an episode you have not seen. The statuses look
 right on your real library.
 
-The faster "For you" is on your server since 20 December, but has not been through a nightly
-sync yet, so its speed is not confirmed.
+Both fixes from 20 December are on your server and went through their first nightly sync on
+21 December without errors. "For you" was loaded and ready at 04:03, so it can be opened and
+judged now. The check for new episodes on Disney+ and Crunchyroll covered about three of the
+seven days it looks back, so it should reach the present on the second or third night.
 
-The nightly check for new episodes on Disney+ and Crunchyroll is fixed and pushed, but not yet
-on your server. It was starting a month back and never reached the present. It now starts at
-most a week back. It also no longer takes an old season that is listed again for new episodes
-(Dr. STONE's 2023 season would have given you a false badge).
+New, pushed but not yet on your server: every request cue makes to an outside service now has a
+time limit. Before, one stalled request could hang the nightly sync until you restarted cue.
 
-Suggested next: a time limit on cue's requests to outside services. Without one, a stalled
-request could hang the nightly sync until you restart cue.
+Suggested next: a login (starts with a short conversation), or a small one: reading your Plex
+library once per sync instead of twice.
 
 ## How to run
 - Backend tests: `cargo test`. Lint gate: `cargo clippy --all-targets -- -D warnings`.
@@ -35,16 +35,18 @@ newest of those and your own choice wins. "To watch" hides what you are done wit
 - Find DanDaDan. If you have rated it or marked it Watched, it should stay out of "To watch"
   and "For you" until the new season is out.
 - Open an anime you rated on AniList but not on IMDb: your rating should be there.
-- Leave "For you" closed until the next session has timed it after a 04:00 sync. From then on
-  it should open in about a second, every day.
+- Open "For you", best as the first thing you do in cue that day. It should open in about a
+  second.
 - Open any title first thing in the morning: "More like this" should fill in at once too.
 - Go to Settings: the sync status card should also load straight away.
 - Scroll far down the library, open a title, press back. Do you land where you were?
 - Set the rating filter to 8+: the grid should narrow to highly rated titles.
 
 ## Things you might notice
-- No New episodes badge for the first two nights after updating, while the episode check
+- No New episodes badge, or an incomplete set, until about 23 December, while the episode check
   catches up. Episodes from before the past week never get one.
+- If an outside service hangs, that part of the sync is skipped for the night and tried again the
+  next. Ask gives an error instead of loading for ever.
 - Disney+ badges may come days late: the service seems to report Disney+ in batches.
 - A show with unplayed specials on Plex stays In progress until you press Watched.
 - An episode you watch on Crunchyroll while Plex also gets a copy can still show the badge.
@@ -74,7 +76,7 @@ newest of those and your own choice wins. "To watch" hides what you are done wit
 
 ## Known rough edges
 - Two other database reads in the nightly sync are slow on a cold disk (reading the
-  streaming-catalogue cache, 4-7 s). Harmless at 4 am.
+  streaming-catalogue cache, 4-15 s). Harmless at 4 am.
 
 ## Feedback log
 - 2026-12-20: "last change was fine", and the faster "For you" deployed the same day.
