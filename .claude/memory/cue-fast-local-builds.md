@@ -17,4 +17,4 @@ For the frontend, `npx vitest run --maxWorkers=8` takes 16 s against 60-90 s wit
 workers. The scratch folders come to 1-1.5 GB each and C: is nearly full: delete them when done.
 
 With builds this fast, breaking a query on purpose in a scratch copy to see a test fail is cheap
-(about 8 s each), and it found two real test gaps in the accounts work. See [[cue-ship-check-measure]].
+(about 8 s each), and it found six places in the accounts work where no test would have noticed a leak. See [[cue-ship-check-measure]].

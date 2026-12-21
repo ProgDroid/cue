@@ -7,11 +7,11 @@ metadata:
   modified: 2026-12-17T21:07:26.136Z
 ---
 
-## Latest: accounts stage 1 built and merged 2026-12-21, waiting for the user to deploy
+## Latest: accounts stage 1 live on the server 2026-12-21, upgrade confirmed by the user
 
 Bead `cue-eel.4`; design `docs/superpowers/specs/2026-12-21-cue-accounts-design.md`, reviews of the build and what was accepted in `docs/superpowers/reviews/2026-12-21-cue-accounts-stage1-build-review.md`. Several people in one household, each with their own login; other hosts too.
 
-- **Deploying needs a database copy first** (migration 0015, one way), then he creates his account at once. Until confirmed, do not assume the live server has a login. Its API needs a session from then on, so reading `/api/catalogue` for a check no longer works without his sign-in; ask him, or read the logs.
+- **Confirmed 2026-12-21 by the user:** ratings, statuses and For you look the same after the upgrade (migration 0015, one way). Still to see (`cue-eel.22`): the first nightly sync storing Plex and AniList for account 1, a second account starting empty, and the README's container commands, which nobody has run.
 - **His rulings:** watching together on his Plex profile counts only for him; managing people is in Settings and shown only to admins; "Sign in with Plex" is still wanted, last, for other hosts.
 - **Next:** stage 2 `cue-eel.20` (own Plex and AniList per person; lifts the rule that account 1 cannot be removed), stage 3 `cue-eel.21`, phone layout `cue-eel.19`. The Plex check passed: profiles inside his account have no PIN and give their own plays.
 - **What the reviews taught:** isolation tests that pass prove little until a filter is broken on purpose; and one browser has one cookie for all its tabs, so a page must say whose it is.
