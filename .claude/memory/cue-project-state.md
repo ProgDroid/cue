@@ -28,7 +28,7 @@ How to ship, check the server, test upgrades and measure ranking: [[cue-ship-che
 - **Scores:** a source's 0 means unscored and is dropped in `merge`. AniList public scores are stored 0-10 and refresh weekly.
 - Also shipped: 32 RUSTSEC advisories cleared (actix-files 0.7, sqlx 0.9), Rust pinned in three places, compressed responses, Plex art resized by Plex's transcoder.
 - **Leaving soon is dropped:** MOTN has no expiry data for UK Disney+/Crunchyroll (Netflix as a control returned plenty).
-- **Open:** `cue-eel.9`: the 2026-12-17 index fix was only half; on 2026-12-20 the first For you call after the sync still took 37 s (vector read, cold disk). Second fix: shared in-memory `VectorStore`, warmed after each sync. 2026-12-21 log: vectors read in 47 s after the sync, `for-you ready in 48.1s` at 04:03. Close when the user says the first call is fast; ask the user not to open it first. Next ideas are in `docs/parking-lot.md` (login; per-part AniList scores).
+- **Closed 2026-12-21, the user says For you is fast:** `cue-eel.9`: the 2026-12-17 index fix was only half; on 2026-12-20 the first For you call after the sync still took 37 s (vector read, cold disk). Second fix: shared in-memory `VectorStore`, warmed after each sync. 2026-12-21 log: vectors read in 47 s after the sync, `for-you ready in 48.1s` at 04:03. Next ideas are in `docs/parking-lot.md` (login; per-part AniList scores).
 
 ## 2026-12-17 — live-verify pass on the home deployment, For you slowness fixed
 
