@@ -16,8 +16,9 @@ New, pushed but not yet on your server:
 
 Next: separate accounts, so each person has their own ratings, statuses and "For you". The design
 is in `docs/superpowers/specs/2026-12-21-cue-accounts-design.md` and its first stage is approved.
-Before building, you run a small check of whether Plex reports each person's plays separately.
-Nothing is built yet.
+The Plex check passed: each person's plays can be read separately. The build plan is in
+`docs/superpowers/plans/2026-12-21-cue-accounts-stage1.md` and waits for your go-ahead. Nothing is
+built yet.
 
 ## How to run
 - Backend tests: `cargo test`. Lint gate: `cargo clippy --all-targets -- -D warnings`.
