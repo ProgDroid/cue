@@ -98,6 +98,8 @@ newest of those and your own choice wins. "To watch" hides what you are done wit
 - When you rate more on IMDb, export and upload again. IMDb offers no automatic way.
 
 ## Known rough edges
+- Each test run on Windows leaves about 100 MB of temporary databases in your Temp folder. They
+  had grown to 14 GB and are cleared; stopping it is in the backlog.
 - Two other database reads in the nightly sync are slow on a cold disk (reading the
   streaming-catalogue cache, 4-15 s). Harmless at 4 am.
 
