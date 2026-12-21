@@ -160,7 +160,8 @@ struct Tries {
     wait_until: Instant,
 }
 
-/// Slows down guesses at a password, by name. In memory only: a restart forgets it.
+/// Slows down guesses at a password, by name or another key. In memory only: a restart
+/// forgets it.
 #[derive(Default)]
 pub struct Throttle(Mutex<HashMap<String, Tries>>);
 
@@ -173,8 +174,8 @@ impl Throttle {
     pub fn begin(&self, name_key: &str, now: Instant) -> Result<(), Duration> {
         let mut names = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if !names.contains_key(name_key) && names.len() >= NAMES_KEPT {
-            // The least tried, then the oldest: made-up names must not push out one that
-            // is being guessed at, which would start its count again.
+            // The least tried, then the oldest. Whoever keeps names that matter in here
+            // must not let made-up ones in as well: see `routes::session::Throttles`.
             let least = names.iter().min_by_key(|(_, t)| (t.count, t.last));
             if let Some(name) = least.map(|(name, _)| name.clone()) {
                 names.remove(&name);

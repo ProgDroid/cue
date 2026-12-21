@@ -19,8 +19,24 @@ use crate::db::users::{self, AccountError, UserId};
 /// that somebody guessing at the sign-in page cannot keep its owner from changing it.
 #[derive(Default)]
 pub struct Throttles {
-    sign_in: Throttle,
+    /// Sign-ins to names that have an account, by its id.
+    accounts: Throttle,
+    /// Sign-ins to names that have none. They are slowed down the same way, so that the
+    /// answer does not tell which names exist.
+    strangers: Throttle,
     password: Throttle,
+}
+
+impl Throttles {
+    /// Where tries for this name are counted, and under which key. Made-up names fill up
+    /// a throttle and push others out, so accounts are kept apart from them: no amount of
+    /// made-up names can make cue forget the guesses at a real one.
+    fn sign_in(&self, account: Option<UserId>, name: &str) -> (&Throttle, String) {
+        account.map_or_else(
+            || (&self.strangers, name_key(name)),
+            |id| (&self.accounts, id.0.to_string()),
+        )
+    }
 }
 
 /// A name and a password, for signing in and for making an account.
@@ -152,14 +168,14 @@ pub async fn sign_in(
     let Some(name) = valid_name(&name) else {
         return wrong();
     };
-    let key = name_key(name);
-    if let Err(wait) = throttles.sign_in.begin(&key, Instant::now()) {
-        return slow_down(wait);
-    }
     let (id, hash) = match users::credentials(&pool, name).await {
         Ok(found) => found.unzip(),
         Err(e) => return failed("sign-in", &e),
     };
+    let (throttle, key) = throttles.sign_in(id, name);
+    if let Err(wait) = throttle.begin(&key, Instant::now()) {
+        return slow_down(wait);
+    }
     match verify_password(password, hash.clone()).await {
         Ok(true) => {}
         Ok(false) => return wrong(),
@@ -170,7 +186,7 @@ pub async fn sign_in(
     };
     match signed_in(&pool, id, &hash, is_https(&req)).await {
         Ok(Some(resp)) => {
-            throttles.sign_in.reset(&key);
+            throttle.reset(&key);
             resp
         }
         Ok(None) => wrong(),
@@ -260,4 +276,46 @@ async fn replace_password(
     }
     let hash = hash_password(new).await?;
     users::replace_password(pool, user.id, &old, &hash, &user.session).await
+}
+
+#[cfg(test)]
+mod throttle_tests {
+    use super::*;
+
+    #[test]
+    fn made_up_names_cannot_make_cue_forget_guesses_at_an_account() {
+        let throttles = Throttles::default();
+        let now = Instant::now();
+        let guess = |account: Option<UserId>, name: &str| {
+            let (throttle, key) = throttles.sign_in(account, name);
+            throttle.begin(&key, now)
+        };
+        // Fill the memory with names tried more often than Ana has been.
+        for n in 0..1_000 {
+            for _ in 0..5 {
+                guess(None, &format!("name {n}")).unwrap();
+            }
+        }
+        // Then follow every guess at Ana with a new name, which needs a place.
+        for n in 1..=5 {
+            assert_eq!(guess(Some(UserId::OWNER), "Ana"), Ok(()), "guess {n}");
+            guess(None, &format!("newcomer {n}")).unwrap();
+        }
+        assert!(guess(Some(UserId::OWNER), "ana").is_err());
+    }
+
+    #[test]
+    fn a_name_without_an_account_is_slowed_down_the_same_way() {
+        let throttles = Throttles::default();
+        let now = Instant::now();
+        let mut waits = Vec::new();
+        for account in [Some(UserId(2)), None] {
+            let (throttle, key) = throttles.sign_in(account, "Bo");
+            for _ in 0..5 {
+                throttle.begin(&key, now).unwrap();
+            }
+            waits.push(throttle.begin(&key, now).unwrap_err());
+        }
+        assert_eq!(waits[0], waits[1]);
+    }
 }
