@@ -7,6 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use sqlx::SqlitePool;
 
+use crate::db::connections::PlexRead;
 use crate::db::motn_meta::now_unix;
 use crate::db::users::UserId;
 use crate::db::{sync_runs, watch_state};
@@ -16,9 +17,12 @@ use crate::services::for_you::ForYouService;
 
 pub mod anilist;
 pub mod anilist_ratings;
+#[cfg(test)]
+pub(crate) mod fake_plex;
 pub mod merge;
 pub mod motn;
 pub mod plex;
+pub mod plex_home;
 pub mod store;
 
 /// One artwork reference plus how the proxy endpoint must serve it.
@@ -85,9 +89,9 @@ pub struct FetchedTitle {
 #[derive(Debug, Clone, Default)]
 pub struct Fetched {
     pub titles: Vec<FetchedTitle>,
-    /// What the user has played. `None` means this source does not know, which leaves
-    /// the stored plays alone; `Some` replaces them.
-    pub plays: Option<Vec<WatchRecord>>,
+    /// What the owner of the source's token has played. `None` means this source does
+    /// not know, which leaves the stored plays alone; `Some` replaces them.
+    pub plays: Option<PlexRead>,
 }
 
 impl From<Vec<FetchedTitle>> for Fetched {
@@ -134,7 +138,7 @@ pub trait CatalogueSource: Send + Sync {
 }
 
 /// A source whose fetch succeeded, with the plays it returned.
-type Answered<'a> = (&'a Arc<dyn CatalogueSource>, Option<Vec<WatchRecord>>);
+type Answered<'a> = (&'a Arc<dyn CatalogueSource>, Option<PlexRead>);
 
 /// Run one full sync: fetch every source, merge, reconcile each successfully
 /// fetched service, prune orphans, embed new titles, and record `sync_runs`.
@@ -262,8 +266,8 @@ pub async fn run_sync(
 /// The server's own Plex token speaks for the first account.
 async fn sync_watch_data(pool: &SqlitePool, sources: &[Answered<'_>]) {
     for (src, plays) in sources {
-        if let Some(records) = plays {
-            match watch_state::replace_plex(pool, UserId::OWNER, records, now_unix()).await {
+        if let Some(read) = plays {
+            match watch_state::replace_plex(pool, UserId::OWNER, &read.records, now_unix()).await {
                 Ok(n) => tracing::info!("sync: {n} titles played on {}", src.name()),
                 Err(e) => tracing::error!("storing plays from {} failed: {e:#}", src.name()),
             }
@@ -526,7 +530,7 @@ mod orchestrator_tests {
         name: &'static str,
         services: Vec<Service>,
         fetch: anyhow::Result<Vec<FetchedTitle>>,
-        plays: Option<Vec<WatchRecord>>,
+        plays: Option<PlexRead>,
         episode_checks: AtomicUsize,
     }
     #[async_trait]
@@ -571,13 +575,16 @@ mod orchestrator_tests {
             name: "plex",
             services: vec![Service::Plex],
             fetch: Ok(vec![title("ttP", vec![Service::Plex])]),
-            plays: Some(vec![WatchRecord {
-                key: "ttW".into(),
-                played: 1,
-                episodes: None,
-                played_at: 1_600_000_000,
-                film: true,
-            }]),
+            plays: Some(
+                vec![WatchRecord {
+                    key: "ttW".into(),
+                    played: 1,
+                    episodes: None,
+                    played_at: 1_600_000_000,
+                    film: true,
+                }]
+                .into(),
+            ),
             episode_checks: AtomicUsize::new(0),
         }) as Arc<dyn CatalogueSource>;
         run_sync(&p, &[plex], None).await.unwrap();
@@ -603,7 +610,7 @@ mod orchestrator_tests {
             name: "plex",
             services: vec![Service::Plex],
             fetch: Err(anyhow::anyhow!("down")),
-            plays: Some(vec![]),
+            plays: Some(PlexRead::default()),
             episode_checks: AtomicUsize::new(0),
         }) as Arc<dyn CatalogueSource>;
         // A MOTN success so the run still does real work.

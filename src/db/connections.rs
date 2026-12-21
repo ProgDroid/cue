@@ -110,6 +110,16 @@ pub struct PlexRead {
     pub libraries: String,
 }
 
+#[cfg(test)]
+impl From<Vec<WatchRecord>> for PlexRead {
+    fn from(records: Vec<WatchRecord>) -> Self {
+        Self {
+            records,
+            libraries: "1".into(),
+        }
+    }
+}
+
 /// What one read of an `AniList` list brought.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ListRead {

@@ -626,13 +626,16 @@ impl CatalogueSource for PlexWithOnePlay {
                 poster: None,
                 backdrop: None,
             }],
-            plays: Some(vec![WatchRecord {
-                key: "tt1".into(),
-                played: 1,
-                episodes: None,
-                played_at: 60,
-                film: true,
-            }]),
+            plays: Some(
+                vec![WatchRecord {
+                    key: "tt1".into(),
+                    played: 1,
+                    episodes: None,
+                    played_at: 60,
+                    film: true,
+                }]
+                .into(),
+            ),
         })
     }
 }

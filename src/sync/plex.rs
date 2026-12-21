@@ -3,6 +3,7 @@
 use async_trait::async_trait;
 use serde::Deserialize;
 
+use crate::db::connections::PlexRead;
 use crate::models::{Service, TitleKind};
 use crate::sync::{CatalogueSource, Fetched, FetchedTitle, ImageRef, WatchRecord};
 
@@ -216,6 +217,53 @@ impl PlexClient {
             .text()
             .await?)
     }
+
+    /// The keys of the film and show libraries this token may open, sorted.
+    ///
+    /// # Errors
+    /// Returns an error if the server does not answer, refuses or makes no sense.
+    pub async fn sections(&self) -> anyhow::Result<Vec<String>> {
+        let all: Sections = serde_json::from_str(&self.get_json("/library/sections").await?)?;
+        let mut keys: Vec<String> = all
+            .media_container
+            .directory
+            .into_iter()
+            .filter(|dir| dir.kind == "movie" || dir.kind == "show")
+            .map(|dir| dir.key)
+            .collect();
+        keys.sort_unstable();
+        Ok(keys)
+    }
+
+    /// What the owner of this token has played.
+    ///
+    /// # Errors
+    /// Returns an error if any library cannot be read.
+    pub async fn plays(&self) -> anyhow::Result<PlexRead> {
+        let keys = self.sections().await?;
+        let mut records = Vec::new();
+        for key in &keys {
+            records.extend(parse_plays(&self.get_json(&section_all_path(key)).await?)?);
+        }
+        Ok(PlexRead {
+            records,
+            libraries: keys.join(","),
+        })
+    }
+
+    /// The server's id at plex.tv.
+    ///
+    /// # Errors
+    /// Returns an error if the server does not answer or makes no sense.
+    pub async fn machine_id(&self) -> anyhow::Result<Option<String>> {
+        parse_machine_id(&self.get_json("/identity").await?)
+    }
+}
+
+/// The status a request was refused with, if that is why it failed.
+#[must_use]
+pub fn status_of(e: &anyhow::Error) -> Option<reqwest::StatusCode> {
+    e.downcast_ref::<reqwest::Error>()?.status()
 }
 
 #[derive(Deserialize)]
@@ -246,25 +294,26 @@ impl CatalogueSource for PlexClient {
 
     /// Read each film and show library once; its listing holds the titles and the plays.
     async fn fetch(&self) -> anyhow::Result<Fetched> {
-        let sections: Sections = serde_json::from_str(&self.get_json("/library/sections").await?)?;
+        let keys = self.sections().await?;
         let mut titles = Vec::new();
-        let mut plays = Vec::new();
-        for dir in sections.media_container.directory {
-            if dir.kind == "movie" || dir.kind == "show" {
-                let body = self.get_json(&section_all_path(&dir.key)).await?;
-                titles.extend(parse_section(&body)?);
-                plays.extend(parse_plays(&body)?);
-            }
+        let mut records = Vec::new();
+        for key in &keys {
+            let body = self.get_json(&section_all_path(key)).await?;
+            titles.extend(parse_section(&body)?);
+            records.extend(parse_plays(&body)?);
         }
         Ok(Fetched {
             titles,
-            plays: Some(plays),
+            plays: Some(PlexRead {
+                records,
+                libraries: keys.join(","),
+            }),
         })
     }
 
     async fn server_meta(&self) -> anyhow::Result<Vec<(String, String)>> {
-        let body = self.get_json("/identity").await?;
-        Ok(parse_machine_id(&body)?.map_or_default(|id| vec![("plex_machine_id".to_string(), id)]))
+        let id = self.machine_id().await?;
+        Ok(id.map_or_default(|id| vec![("plex_machine_id".to_string(), id)]))
     }
 }
 
