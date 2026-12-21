@@ -198,7 +198,7 @@ impl PlexClient {
     #[allow(clippy::needless_pass_by_value)] // trim_end_matches requires owned input
     pub fn new(base_url: String, token: String) -> Self {
         Self {
-            client: reqwest::Client::new(),
+            client: crate::http::client(crate::http::SYNC_TIMEOUT),
             base_url: base_url.trim_end_matches('/').to_string(),
             token,
         }

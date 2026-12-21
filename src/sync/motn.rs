@@ -577,7 +577,7 @@ impl MotnClient {
     #[must_use]
     pub fn new(api_key: String, country: String, pool: SqlitePool) -> Self {
         Self {
-            client: reqwest::Client::new(),
+            client: crate::http::client(crate::http::SYNC_TIMEOUT),
             api_key,
             country,
             pool,
@@ -593,7 +593,7 @@ impl MotnClient {
     #[must_use]
     pub fn with_base(api_key: String, country: String, pool: SqlitePool, base: String) -> Self {
         Self {
-            client: reqwest::Client::builder()
+            client: crate::http::builder(crate::http::SYNC_TIMEOUT)
                 .no_proxy()
                 .build()
                 .expect("build test reqwest client"),

@@ -1,0 +1,7 @@
+# Every HTTP client needs a time limit: build it with cue::http::client or ::builder.
+disallowed-methods = [
+    { path = "reqwest::Client::new", reason = "has no time limit; use crate::http::client" },
+    { path = "reqwest::Client::builder", reason = "has no time limit; use crate::http::builder" },
+    { path = "reqwest::ClientBuilder::new", reason = "has no time limit; use crate::http::builder" },
+    { path = "reqwest::get", reason = "has no time limit; use crate::http::client" },
+]

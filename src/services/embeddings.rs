@@ -46,7 +46,7 @@ impl OpenAiEmbedder {
     #[must_use]
     pub fn new(api_key: String) -> Self {
         Self {
-            client: reqwest::Client::new(),
+            client: crate::http::client(crate::http::AI_TIMEOUT),
             api_key,
         }
     }

@@ -252,9 +252,7 @@ pub async fn sync(
     embedder: Option<&dyn Embedder>,
 ) -> anyhow::Result<usize> {
     std::fs::create_dir_all(data_dir)?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()?;
+    let client = crate::http::client(crate::http::SYNC_TIMEOUT);
     let map = load_map(&client, &data_dir.join("anime-list-full.json")).await?;
     let stored = store(pool, fetch_list(&client, user).await?, &map).await?;
     if let Some(embedder) = embedder {

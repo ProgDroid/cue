@@ -301,7 +301,7 @@ pub async fn enrich(pool: &SqlitePool, data_dir: &Path) -> anyhow::Result<u64> {
         tracing::error!("anilist: cannot create data dir: {e:#}; skipping");
         return Ok(0);
     }
-    let client = reqwest::Client::new();
+    let client = crate::http::client(crate::http::SYNC_TIMEOUT);
     let map = match load_map(&client, &data_dir.join("anime-list-full.json")).await {
         Ok(m) => m,
         Err(e) => {

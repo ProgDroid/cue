@@ -116,7 +116,7 @@ impl ClaudeAskModel {
             .unwrap_or_else(|| ASK_MODEL.to_string());
 
         Self {
-            client: reqwest::Client::new(),
+            client: crate::http::client(crate::http::AI_TIMEOUT),
             api_key,
             model,
         }
