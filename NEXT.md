@@ -1,19 +1,20 @@
 # NEXT
 
 ## Where we are
-cue now has accounts. Each person signs in with their own name and password, and has their own
-ratings, statuses, New episodes badges and "For you". It is on your server, and you confirmed that
-your ratings, statuses and "For you" came through the update unchanged.
+Everybody with an account can now have their own Plex plays and AniList list. You connect people to
+Plex profiles in Settings, under People; everybody enters their own AniList name. Your own account is
+connected to both already. It is ready to deploy, not on your server yet.
 
-**If you copied the database before updating, keep the copy** until the nightly sync has run once or
-twice without trouble. The old version cannot open the updated one, so the copy is the only way back.
+**Before you update:**
+1. Copy the database into a **new** folder, not the one from the accounts update. The old version
+   cannot open the updated one, so the copy is the only way back.
+2. Leave `PLEX_TOKEN` as it is. After the update you can remove `ANILIST_USERNAME`.
 
-Also in this update, from earlier the same day: every request to an outside service has a time
-limit, so a stalled one can no longer hang the nightly sync, and each sync reads your Plex library
-once instead of twice.
+The second person has no Plex profile yet. For their plays to show up: add a profile to your Plex Home
+without a PIN, share the libraries with it, then press Connect next to their name in Settings.
 
-Next: stage 2, where each person connects their own Plex profile and AniList name. Until then only
-your account gets Plex plays and AniList scores; anybody you add marks and rates by hand.
+Next, if you want it: "Sign in with Plex" and separate Plex accounts, mostly for other people who
+host cue, or a layout for phones.
 
 ## How to run
 - Backend tests: `cargo test`. Lint gate: `cargo clippy --all-targets -- -D warnings`.
@@ -31,6 +32,9 @@ Rating something counts as Watched. Plex and your AniList list set the status to
 newest of those and your own choice wins. "To watch" hides what you are done with.
 
 ## Try this
+- After updating, open Settings: your account should show your Plex profile and your AniList name.
+  Your ratings, statuses and "For you" should look the same as before.
+- Under People, press Read again next to your own name: it should say how many films and shows came in.
 - In Settings, add the second person with a first password. They sign in on their own device, choose
   their own password, and start with nothing rated or watched.
 - Rate the same title differently on both accounts: each should keep their own.
@@ -63,14 +67,19 @@ newest of those and your own choice wins. "To watch" hides what you are done wit
 - AniList scores refresh once a week, as part of the nightly sync.
 - Over plain http the sign-in page warns that the connection is not encrypted. That is true: use
   the https address when you are not on the server itself.
-- Your own account cannot be removed yet, because the server's Plex and AniList data go into it.
+- If Plex or AniList could not be read, Settings says why and cue keeps what it had. After three
+  days your picture at the top gets a mark.
+- Profiles with a PIN are listed but cannot be picked yet.
+- cue switches to a connected profile every night. Plex may show that as a new device called "cue".
 - After five wrong passwords for a name, each further try has to wait, up to a minute. Devices
   already signed in are not affected.
 - On a phone, only the sign-in page and Settings are made to fit. The rest is still laid out for
   a desktop.
 
 ## Tell me if
-- After the first nightly sync with accounts, a Plex play or an AniList rating of yours is missing.
+- After the first nightly sync, a Plex play or an AniList rating of yours is missing.
+- Plex sends anybody a message about a new sign-in because of cue.
+- A message in Settings is unclear, or tells you to do something that does not help.
 - Either of you ever sees something that belongs to the other.
 - You are asked to sign in again when you should not be.
 - The Apothecary Diaries gets a badge in the next few days. You finished it, so it should not.
@@ -93,6 +102,8 @@ newest of those and your own choice wins. "To watch" hides what you are done wit
   streaming-catalogue cache, 4-15 s). Harmless at 4 am.
 
 ## Feedback log
+- 2026-12-21: the check against the real Plex worked with the final code, on your profile and on one
+  of the others. The second person has no Plex profile yet.
 - 2026-12-21: accounts are on the server. Ratings, statuses and "For you" look the same as before.
 - 2026-12-21: "last change was fine, 'For you' was fast". The first page load with Trending is a
   little slower, under 2 seconds, "wasn't that slow".
