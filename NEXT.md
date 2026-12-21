@@ -1,30 +1,28 @@
 # NEXT
 
 ## Where we are
-Watch status is live on your server. Each title is now Not seen, In progress or Watched, and
-a finished show comes back only when there is an episode you have not seen. The statuses look
-right on your real library.
+cue now has accounts. Each person signs in with their own name and password, and has their own
+ratings, statuses, New episodes badges and "For you". It is on GitHub and in the published image,
+but not on your server until you pull it.
 
-Both fixes from 20 December are on your server and went through their first nightly sync on
-21 December without errors. "For you" now opens fast, as you confirmed. The check for new episodes on Disney+ and Crunchyroll covered about three of the
-seven days it looks back, so it should reach the present on the second or third night.
+**Before you pull: copy the database.** This update changes it, and the old version cannot open it
+afterwards, so the copy is the only way back. Then open cue and create your account straight away:
+until you do, whoever opens it first could. Your account gets everything already there.
 
-New, pushed but not yet on your server:
-- Every request cue makes to an outside service now has a time limit. Before, one stalled
-  request could hang the nightly sync until you restarted cue.
-- Each sync reads your Plex library once instead of twice.
+Also in this update, from earlier the same day: every request to an outside service has a time
+limit, so a stalled one can no longer hang the nightly sync, and each sync reads your Plex library
+once instead of twice.
 
-Next: separate accounts, so each person has their own ratings, statuses and "For you". The design
-is in `docs/superpowers/specs/2026-12-21-cue-accounts-design.md` and its first stage is approved.
-The Plex check passed: each person's plays can be read separately. The build plan is in
-`docs/superpowers/plans/2026-12-21-cue-accounts-stage1.md` and waits for your go-ahead. Nothing is
-built yet.
+Next: stage 2, where each person connects their own Plex profile and AniList name. Until then only
+your account gets Plex plays and AniList scores; anybody you add marks and rates by hand.
 
 ## How to run
 - Backend tests: `cargo test`. Lint gate: `cargo clippy --all-targets -- -D warnings`.
 - Frontend tests: `cd frontend && npm test`; build with `npm run build`.
-- Server: pull `ghcr.io/progdroid/cue:latest` and restart the compose stack. This update
-  changes nothing in the database, so no copy is needed first.
+- Server: stop cue, copy its database (`cue.db`, and `cue.db-wal` if there is one), pull
+  `ghcr.io/progdroid/cue:latest` and start the stack again.
+- Forgotten password, or somebody else made the first account: run `cue reset-account` inside the
+  container. It lists the accounts and says what to type next.
 
 ## How it behaves
 The catalogue loads all ~5,600 titles in well under a second. A title opens a detail
@@ -34,6 +32,12 @@ Rating something counts as Watched. Plex and your AniList list set the status to
 newest of those and your own choice wins. "To watch" hides what you are done with.
 
 ## Try this
+- Create your account, then check that your ratings, statuses and "For you" are as they were.
+- In Settings, add the second person with a first password. They sign in on their own device, choose
+  their own password, and start with nothing rated or watched.
+- Rate the same title differently on both accounts: each should keep their own.
+- Sign in on your phone. It should stay signed in for 90 days after your last visit.
+- Look at Settings as the second person: no list of people and no Sync now.
 - Press "To watch" above the grid: nothing you are done with should be there.
 - Open a show you are part-way through on Plex: it should say In progress.
 - Find DanDaDan. If you have rated it or marked it Watched, it should stay out of "To watch"
@@ -59,9 +63,18 @@ newest of those and your own choice wins. "To watch" hides what you are done wit
 - Initial D shows no AniList score (known, in the backlog).
 - Plex posters are resized by your Plex server; the first view of each may take a moment.
 - AniList scores refresh once a week, as part of the nightly sync.
-- There is no login: anyone who can reach the server can use it.
+- Over plain http the sign-in page warns that the connection is not encrypted. That is true: use
+  the https address when you are not on the server itself.
+- Your own account cannot be removed yet, because the server's Plex and AniList data go into it.
+- After five wrong passwords for a name, each further try has to wait, up to a minute. Devices
+  already signed in are not affected.
+- On a phone, only the sign-in page and Settings are made to fit. The rest is still laid out for
+  a desktop.
 
 ## Tell me if
+- Anything about your own ratings, statuses, badges or "For you" changed with the update.
+- Either of you ever sees something that belongs to the other.
+- You are asked to sign in again when you should not be.
 - The Apothecary Diaries gets a badge in the next few days. You finished it, so it should not.
 - You see the first New episodes badge: which show, and was there really something new?
 - A show is in the wrong status, or has a New episodes badge with nothing new to watch.
