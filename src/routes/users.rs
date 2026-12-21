@@ -80,7 +80,7 @@ pub async fn reset_password(
     };
     done(
         "resetting a password",
-        users::set_password(&pool, id, &hash, true, None).await,
+        users::reset_password(&pool, id, &hash).await,
     )
 }
 

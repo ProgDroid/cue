@@ -152,35 +152,66 @@ pub async fn credentials(
     .await?)
 }
 
-/// Change a password and sign the person out everywhere, except on the device whose
-/// token hash is `keep`.
+async fn end_sessions_except(
+    tx: &mut Transaction<'_, Sqlite>,
+    id: UserId,
+    keep: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM sessions WHERE user_id = ? AND token_hash IS NOT ?")
+        .bind(id)
+        .bind(keep)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// Give somebody else a password they have to replace, and sign them out everywhere.
 ///
 /// # Errors
 /// `NotFound`, or an error if a query fails (nothing changes then).
-pub async fn set_password(
-    pool: &SqlitePool,
-    id: UserId,
-    hash: &str,
-    must_change: bool,
-    keep: Option<&str>,
-) -> Result<(), AccountError> {
+pub async fn reset_password(pool: &SqlitePool, id: UserId, hash: &str) -> Result<(), AccountError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let done = sqlx::query("UPDATE users SET password_hash = ?, must_change = ? WHERE id = ?")
+    let done = sqlx::query("UPDATE users SET password_hash = ?, must_change = 1 WHERE id = ?")
         .bind(hash)
-        .bind(must_change)
         .bind(id)
         .execute(&mut *tx)
         .await?;
     if done.rows_affected() == 0 {
         return Err(AccountError::NotFound);
     }
-    sqlx::query("DELETE FROM sessions WHERE user_id = ? AND token_hash IS NOT ?")
-        .bind(id)
-        .bind(keep)
-        .execute(&mut *tx)
-        .await?;
+    end_sessions_except(&mut tx, id, None).await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// Change one's own password, which was checked against `old_hash`. The other devices are
+/// signed out. If the password was reset in the meantime the reset stands, and the
+/// answer is no.
+///
+/// # Errors
+/// Returns an error if a query fails (nothing changes then).
+pub async fn replace_password(
+    pool: &SqlitePool,
+    id: UserId,
+    old_hash: &str,
+    new_hash: &str,
+    keep: &str,
+) -> anyhow::Result<bool> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let done = sqlx::query(
+        "UPDATE users SET password_hash = ?, must_change = 0 WHERE id = ? AND password_hash = ?",
+    )
+    .bind(new_hash)
+    .bind(id)
+    .bind(old_hash)
+    .execute(&mut *tx)
+    .await?;
+    if done.rows_affected() == 0 {
+        return Ok(false);
+    }
+    end_sessions_except(&mut tx, id, Some(keep)).await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// Give an account a new name and password, make it an admin, and sign it out everywhere.
@@ -208,10 +239,7 @@ pub async fn take_over(
     if done.rows_affected() == 0 {
         return Err(AccountError::NotFound);
     }
-    sqlx::query("DELETE FROM sessions WHERE user_id = ?")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+    end_sessions_except(&mut tx, id, None).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -337,16 +365,23 @@ pub async fn find_session(
     };
     let idle = now - last_used;
     if idle > SESSION_SECS {
-        end_session(pool, token_hash).await?;
+        if let Err(e) = end_session(pool, token_hash).await {
+            tracing::warn!("clearing an expired session failed: {e:#}");
+        }
         return Ok(None);
     }
-    let touched = idle >= TOUCH_SECS;
+    let mut touched = idle >= TOUCH_SECS;
     if touched {
-        sqlx::query("UPDATE sessions SET last_used = ? WHERE token_hash = ?")
+        let written = sqlx::query("UPDATE sessions SET last_used = ? WHERE token_hash = ?")
             .bind(now)
             .bind(token_hash)
             .execute(pool)
-            .await?;
+            .await;
+        // A sync may be holding the database. The next visit writes it instead.
+        if let Err(e) = written {
+            tracing::warn!("noting a visit failed: {e:#}");
+            touched = false;
+        }
     }
     Ok(Some((account, touched)))
 }
@@ -481,7 +516,7 @@ mod tests {
     #[tokio::test]
     async fn a_password_changed_while_it_was_being_checked_signs_nobody_in() {
         let (pool, _dir, _, bo) = ana_and_bo().await;
-        set_password(&pool, bo, "h3", true, None).await.unwrap();
+        reset_password(&pool, bo, "h3").await.unwrap();
         for id in [bo, UserId(99)] {
             assert!(!start_session(&pool, id, "h2", "t", NOW).await.unwrap());
         }
@@ -494,24 +529,66 @@ mod tests {
         for (id, hash, token) in [(ana, "h1", "a1"), (ana, "h1", "a2"), (bo, "h2", "b1")] {
             assert!(start_session(&pool, id, hash, token, NOW).await.unwrap());
         }
-        set_password(&pool, ana, "h9", false, Some("a1"))
+        assert!(replace_password(&pool, ana, "h1", "h9", "a1")
             .await
-            .unwrap();
+            .unwrap());
         assert_eq!(signed_in(&pool, "a1").await.as_deref(), Some("Ana"));
         assert_eq!(signed_in(&pool, "a2").await, None);
         assert_eq!(signed_in(&pool, "b1").await.as_deref(), Some("Bo"));
 
         // A reset by an admin keeps none, and asks for a new password.
-        set_password(&pool, ana, "h8", true, None).await.unwrap();
+        reset_password(&pool, ana, "h8").await.unwrap();
         assert_eq!(signed_in(&pool, "a1").await, None);
         assert!(list(&pool).await.unwrap()[0].must_change);
-        let err = set_password(&pool, UserId(99), "h", true, None).await;
+        let err = reset_password(&pool, UserId(99), "h").await;
         assert!(matches!(err, Err(AccountError::NotFound)));
 
         start_session(&pool, ana, "h8", "a3", NOW).await.unwrap();
         end_all_sessions(&pool, bo).await.unwrap();
         assert_eq!(signed_in(&pool, "b1").await, None);
         assert_eq!(signed_in(&pool, "a3").await.as_deref(), Some("Ana"));
+    }
+
+    #[tokio::test]
+    async fn a_reset_is_not_undone_by_a_change_that_was_under_way() {
+        let (pool, _dir, _, bo) = ana_and_bo().await;
+        start_session(&pool, bo, "h2", "b1", NOW).await.unwrap();
+        // The change checked "h2"; the reset lands before it writes.
+        reset_password(&pool, bo, "reset").await.unwrap();
+        assert!(!replace_password(&pool, bo, "h2", "mine", "b1")
+            .await
+            .unwrap());
+        let (_, hash) = credentials(&pool, "Bo").await.unwrap().unwrap();
+        assert_eq!(hash, "reset");
+        assert!(list(&pool).await.unwrap()[1].must_change);
+        assert!(replace_password(&pool, bo, "reset", "mine", "b1")
+            .await
+            .unwrap());
+        assert!(!list(&pool).await.unwrap()[1].must_change);
+    }
+
+    #[tokio::test]
+    async fn a_visit_counts_even_when_it_cannot_be_written_down() {
+        let (pool, _dir, ana, _) = ana_and_bo().await;
+        start_session(&pool, ana, "h1", "t", NOW).await.unwrap();
+        // Stands in for a sync that holds the database for longer than the wait.
+        for write in ["UPDATE", "DELETE"] {
+            let sql = format!(
+                "CREATE TRIGGER no_{write} BEFORE {write} ON sessions
+                 BEGIN SELECT RAISE(ABORT, 'busy'); END"
+            );
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let (account, touched) = find_session(&pool, "t", NOW + 2 * DAY)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((account.id, touched), (ana, false));
+        let expired = find_session(&pool, "t", NOW + 91 * DAY).await.unwrap();
+        assert_eq!(expired, None);
     }
 
     #[tokio::test]

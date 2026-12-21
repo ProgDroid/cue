@@ -270,6 +270,40 @@ async fn one_persons_plex_arrival_is_not_anothers() {
     }
 }
 
+/// For you learns from these descriptions, and they are shared.
+#[tokio::test]
+async fn an_import_does_not_redescribe_what_somebody_else_rated() {
+    let (pool, _dir) = two_accounts().await;
+    let described = |title: &str| RatingImport {
+        title: Some(RatedTitle {
+            title: title.into(),
+            ..synced("tt90", 9).title
+        }),
+        ..imported("tt90", 9)
+    };
+    let title = || {
+        sqlx::query_scalar::<_, String>("SELECT title FROM rated_titles WHERE imdb_id = 'tt90'")
+            .fetch_one(&pool)
+    };
+    for (user, sent, stored) in [
+        (A, "Heat", "Heat"),
+        (B, "Calor", "Heat"),
+        // Nor the first person's, now that both rated it.
+        (A, "Hitze", "Heat"),
+    ] {
+        import_ratings(&pool, user, &[described(sent)])
+            .await
+            .unwrap();
+        assert_eq!(title().await.unwrap(), stored, "{user:?} sent {sent}");
+    }
+    // Alone with it, a person's newer export still corrects the text.
+    clear_rating(&pool, B, "tt90").await.unwrap();
+    import_ratings(&pool, A, &[described("Hitze")])
+        .await
+        .unwrap();
+    assert_eq!(title().await.unwrap(), "Hitze");
+}
+
 #[tokio::test]
 async fn a_write_without_an_owner_fails() {
     let (pool, _dir) = two_accounts().await;

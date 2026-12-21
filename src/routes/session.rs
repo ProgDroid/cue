@@ -234,22 +234,30 @@ pub async fn change_password(
     if let Err(wait) = throttles.password.begin(&key, Instant::now()) {
         return slow_down(wait);
     }
-    let hash = match users::credentials(&pool, &user.name).await {
-        Ok(found) => found.map(|(_, hash)| hash),
-        Err(e) => return failed("password change", &e),
-    };
-    match verify_password(current, hash).await {
-        Ok(true) => throttles.password.reset(&key),
+    match replace_password(&pool, &user, current, new).await {
+        Ok(true) => {
+            throttles.password.reset(&key);
+            HttpResponse::Ok().json(describe(&user.name, user.admin, false))
+        }
         // Not a 401, which would mean the session is over.
-        Ok(false) => return refusal(StatusCode::FORBIDDEN, "wrong_password"),
-        Err(e) => return failed("password change", &e),
+        Ok(false) => refusal(StatusCode::FORBIDDEN, "wrong_password"),
+        Err(e) => failed("password change", &e),
     }
-    let hash = match hash_password(new).await {
-        Ok(hash) => hash,
-        Err(e) => return failed("password change", &e),
+}
+
+/// Whether `current` was right, and still was when the new password was written.
+async fn replace_password(
+    pool: &SqlitePool,
+    user: &CurrentUser,
+    current: String,
+    new: String,
+) -> anyhow::Result<bool> {
+    let Some((_, old)) = users::credentials(pool, &user.name).await? else {
+        return Ok(false);
     };
-    match users::set_password(&pool, user.id, &hash, false, Some(&user.session)).await {
-        Ok(()) => HttpResponse::Ok().json(describe(&user.name, user.admin, false)),
-        Err(e) => account_refusal("password change", e),
+    if !verify_password(current, Some(old.clone())).await? {
+        return Ok(false);
     }
+    let hash = hash_password(new).await?;
+    users::replace_password(pool, user.id, &old, &hash, &user.session).await
 }

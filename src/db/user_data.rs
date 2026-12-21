@@ -102,7 +102,21 @@ pub async fn import_ratings(
         .execute(&mut *tx)
         .await?;
         if let Some(title) = &row.title {
-            rated_titles::upsert(&mut tx, &row.imdb_id, title).await?;
+            // What a title is, is shared: do not change what somebody else's For you
+            // learns from because this export words it differently.
+            let shared: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM users u JOIN user_ratings r
+                    ON r.user_id = u.id AND r.imdb_id = ?1 WHERE u.id <> ?2)",
+            )
+            .bind(&row.imdb_id)
+            .bind(user)
+            .fetch_one(&mut *tx)
+            .await?;
+            if shared {
+                rated_titles::insert_if_absent(&mut tx, &row.imdb_id, title).await?;
+            } else {
+                rated_titles::upsert(&mut tx, &row.imdb_id, title).await?;
+            }
         }
     }
     tx.commit().await?;

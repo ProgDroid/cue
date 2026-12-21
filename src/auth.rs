@@ -141,9 +141,9 @@ pub fn clear_cookie(secure: bool) -> String {
 pub fn read_cookie(headers: &HeaderMap) -> Option<String> {
     headers
         .get_all(COOKIE)
-        .filter_map(|h| h.to_str().ok())
-        .flat_map(|h| h.split(';'))
-        .filter_map(|pair| pair.trim().split_once('='))
+        // Not `to_str`: another app on this host may have set a cookie that is not ASCII.
+        .flat_map(|h| h.as_bytes().split(|b| *b == b';'))
+        .filter_map(|pair| std::str::from_utf8(pair).ok()?.trim().split_once('='))
         .find(|(name, value)| *name == COOKIE_NAME && !value.is_empty())
         .map(|(_, value)| value.to_string())
 }
@@ -173,8 +173,10 @@ impl Throttle {
     pub fn begin(&self, name_key: &str, now: Instant) -> Result<(), Duration> {
         let mut names = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if !names.contains_key(name_key) && names.len() >= NAMES_KEPT {
-            let oldest = names.iter().min_by_key(|(_, t)| t.last);
-            if let Some(name) = oldest.map(|(name, _)| name.clone()) {
+            // The least tried, then the oldest: made-up names must not push out one that
+            // is being guessed at, which would start its count again.
+            let least = names.iter().min_by_key(|(_, t)| (t.count, t.last));
+            if let Some(name) = least.map(|(name, _)| name.clone()) {
                 names.remove(&name);
             }
         }
@@ -285,6 +287,11 @@ mod tests {
         assert_eq!(read(&["x=1", "cue_session=a"]).as_deref(), Some("a"));
         assert_eq!(read(&["x=cue_session; not_cue_session=a"]), None);
         assert_eq!(read(&["cue_session="]), None);
+        // Browsers share cookies between everything on one host, whatever is in them.
+        let mut headers = HeaderMap::new();
+        let other = HeaderValue::from_bytes("city=São; cue_session=a".as_bytes()).unwrap();
+        headers.append(COOKIE, other);
+        assert_eq!(read_cookie(&headers).as_deref(), Some("a"));
         assert_eq!(read(&[]), None);
     }
 
@@ -312,13 +319,17 @@ mod tests {
     }
 
     #[test]
-    fn made_up_names_push_out_the_oldest_and_not_the_latest() {
+    fn made_up_names_push_out_each_other_and_not_a_name_being_guessed_at() {
         let t = Throttle::default();
         let start = Instant::now();
+        for _ in 0..5 {
+            t.begin("ana", start).unwrap();
+        }
         for n in 0..1_100_u32 {
             let now = start + Duration::from_millis(n.into());
             t.begin(&n.to_string(), now).unwrap();
         }
+        assert!(t.begin("ana", start).is_err(), "still has to wait");
         let names = t.0.lock().unwrap();
         assert_eq!(names.len(), NAMES_KEPT);
         assert!(names.contains_key("1099") && !names.contains_key("99"));

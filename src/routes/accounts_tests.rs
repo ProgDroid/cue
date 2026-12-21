@@ -165,6 +165,7 @@ async fn every_route_needs_a_session() {
 #[actix_web::test]
 async fn the_table_above_names_real_routes() {
     let (pool, _dir) = fresh_pool().await;
+    seed_titles(&pool).await;
     let app = app!(pool);
     for (method, path) in CLOSED {
         // A new session each time: two of these end it.
@@ -172,8 +173,7 @@ async fn the_table_above_names_real_routes() {
         sign_in(&pool, B).await;
         let a = send!(&app, method.clone(), path, &[auth], Value::Null).await;
         let known = !["/api/nonsense", "/api/setup"].contains(&path);
-        // There is no title 1, so those answer 404 as well; the rest must not.
-        if known && !path.starts_with("/api/titles/") {
+        if known {
             assert!(![404, 405].contains(&a.status), "{method} {path}");
         } else if path == "/api/nonsense" {
             assert_eq!(a.status, 404, "not the app page");
@@ -352,8 +352,9 @@ async fn the_first_visitor_makes_the_first_account_and_nobody_else_can() {
 async fn ana_and_bo(pool: &SqlitePool) {
     let hash = crate::auth::hash_password(PASSWORD.into()).await.unwrap();
     users::claim_first(pool, "Ana", &hash).await.unwrap();
-    let bo = users::create(pool, "Bo", &hash).await.unwrap();
-    users::set_password(pool, bo, &hash, false, None)
+    users::create(pool, "Bo", &hash).await.unwrap();
+    sqlx::query("UPDATE users SET must_change = 0")
+        .execute(pool)
         .await
         .unwrap();
 }
