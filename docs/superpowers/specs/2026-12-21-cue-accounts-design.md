@@ -131,7 +131,8 @@ a PIN, a full Plex account.
 
 Each gets its own short design and approval.
 
-**Stage 2: each person's own Plex and AniList.**
+**Stage 2: each person's own Plex and AniList.** Now designed in `2026-12-21-cue-own-plex-anilist-design.md`,
+which replaces the points below: no Plex token is stored, and separate Plex accounts moved to stage 3.
 - AniList: a name in each person's Settings. The one in the server's settings moves to account 1 once.
 - Plex: each person connects their own; for a profile inside the admin's Plex account, the admin picks
   it. The server's token still reads the library, and keeps feeding account 1 until account 1 connects
