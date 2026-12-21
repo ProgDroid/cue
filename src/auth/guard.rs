@@ -93,6 +93,17 @@ pub fn is_https(req: &HttpRequest) -> bool {
     req.connection_info().scheme() == "https"
 }
 
+/// Names the account a page was opened by.
+const PAGE_ACCOUNT: &str = "x-cue-account";
+
+/// Whether the page asking belongs to somebody else. All tabs of a browser share one
+/// cookie, so a page left open would otherwise act for whoever signed in after it.
+fn is_somebody_elses_page(req: &ServiceRequest, id: UserId) -> bool {
+    req.headers()
+        .get(PAGE_ACCOUNT)
+        .is_some_and(|v| v.as_bytes() != id.0.to_string().as_bytes())
+}
+
 fn listed(list: &[(Method, &str)], req: &ServiceRequest) -> bool {
     list.iter()
         .any(|(method, path)| req.method() == method && req.path() == *path)
@@ -118,7 +129,8 @@ async fn check(req: &ServiceRequest) -> Result<Option<String>, Box<HttpResponse>
             .await
             .map_err(failed)?,
         None => None,
-    };
+    }
+    .filter(|(account, _)| !is_somebody_elses_page(req, account.id));
     let (Some(token), Some((account, touched))) = (token, found) else {
         let setup_needed = users::needs_setup(pool).await.map_err(failed)?;
         return Err(Box::new(if wants_page(req) {

@@ -46,6 +46,8 @@
         </p>
         <p v-if="error" class="gate__error" role="alert">{{ error }}</p>
         <button type="submit" class="gate__button" :disabled="busy">{{ busy ? 'One moment…' : page.button }}</button>
+        <button v-if="session.state === 'mustChange'" type="button" class="gate__quiet" data-test="sign-out"
+          :disabled="busy" @click="leave">Sign out</button>
       </form>
     </div>
   </main>
@@ -54,7 +56,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { ApiError } from '@/api/http'
-import { changePassword, getSession, setUp, signIn } from '@/api/session'
+import { changePassword, getSession, setUp, signIn, signOut } from '@/api/session'
 import { isUnencrypted, reloadPage } from '@/page'
 import { passwordProblem } from '@/passwords'
 import { useSession } from '@/stores/session'
@@ -87,6 +89,17 @@ const page = computed(() => {
   }
   return { title: 'Sign in', text: '', button: 'Sign in' }
 })
+
+async function leave(): Promise<void> {
+  busy.value = true
+  try {
+    await signOut()
+    reloadPage()
+  } catch (e) {
+    error.value = e instanceof ApiError ? e.message : "The server didn't answer. Try again."
+    busy.value = false
+  }
+}
 
 async function submit(): Promise<void> {
   if (busy.value) return
@@ -135,5 +148,7 @@ input:focus-visible { outline: 2px solid var(--accent-focus); outline-offset: 1p
 .gate__error { margin: 16px 0 0; font-size: 14px; line-height: 1.45; color: var(--text-danger); }
 .gate__button { height: 44px; margin-top: 20px; padding: 0 20px; font: 600 15px var(--font-ui); color: var(--accent-on); background: var(--accent); border: 0; border-radius: var(--r-md); cursor: pointer; }
 .gate__button:focus-visible { outline: 2px solid var(--text-strong); outline-offset: 2px; }
-.gate__button:disabled { opacity: 0.6; cursor: default; }
+.gate__quiet { height: 44px; margin-top: 8px; font: 500 14px var(--font-ui); color: var(--text-tertiary); background: none; border: 0; border-radius: var(--r-md); cursor: pointer; }
+.gate__quiet:focus-visible { outline: 2px solid var(--accent-focus); }
+.gate__button:disabled, .gate__quiet:disabled { opacity: 0.6; cursor: default; }
 </style>

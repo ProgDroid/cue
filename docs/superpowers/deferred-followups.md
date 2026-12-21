@@ -68,10 +68,8 @@ All cleared except two items deliberately left (see "Deferred" below).
 - `Box::leak` in the sync test fakes — harmless test-only artifact; left.
 
 ### Cross-cutting (informational)
-- All `/api` endpoints are unauthenticated by design (D7, single-user,
-  `127.0.0.1`). The instant cue is exposed beyond localhost, every write/import/
-  sync endpoint becomes an unauthenticated mutator — worth a README warning, not
-  code today.
+- Done 2026-12-21: `/api` needs a signed-in person, see
+  `specs/2026-12-21-cue-accounts-design.md`. (It was unauthenticated by design, D7.)
 
 ## Scale — now live-relevant (catalogue is ~5097 titles, no longer the 28-row seed)
 
@@ -203,8 +201,8 @@ live but still working acceptably:
   - **If revived**, the only proportionate shape is the cheap one: a Claude
     open-knowledge `beyond` array on `/api/ask`, filtered against the catalogue,
     rendered as a muted read-only row (no detail page, posters best-effort).
-- **Auth (token/login)** — no-op middleware slot reserved (D7); single-user /
-  `127.0.0.1` for now.
+- **Auth (token/login)** — done 2026-12-21 as accounts; later stages in
+  `specs/2026-12-21-cue-accounts-design.md`.
 
 ## Polish (cosmetic, non-blocking)
 

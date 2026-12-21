@@ -1,4 +1,5 @@
 use actix_files::NamedFile;
+use actix_web::http::header::{HeaderValue, CACHE_CONTROL};
 use actix_web::{web, HttpRequest, HttpResponse, Responder};
 
 #[derive(Clone)]
@@ -31,7 +32,14 @@ pub async fn serve_spa(req: HttpRequest, dir: web::Data<StaticDir>) -> impl Resp
                 .content_type("text/html; charset=utf-8")
                 .body(PLACEHOLDER)
         },
-        |file| file.into_response(&req),
+        |file| {
+            // Ask before reusing it: it names the scripts to load, so after an update an
+            // old copy is the old app.
+            let mut resp = file.into_response(&req);
+            resp.headers_mut()
+                .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            resp
+        },
     )
 }
 
@@ -107,6 +115,8 @@ mod tests {
             .to_request();
         let resp = test::call_service(&app, req).await;
         assert!(resp.status().is_success());
+        // Or a browser shows the old app after an update, without asking.
+        assert_eq!(resp.headers().get("cache-control").unwrap(), "no-cache");
         let body = test::read_body(resp).await;
         let text = String::from_utf8_lossy(&body);
         assert!(text.contains("cue app shell"));

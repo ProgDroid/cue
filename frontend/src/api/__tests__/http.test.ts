@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import { reloadPage } from '@/page'
 import { getCatalogue } from '../client'
-import { apiError, apiFetch } from '../http'
+import { actFor, apiError, apiFetch } from '../http'
 
 vi.mock('@/page', async (original) => ({
   ...(await original<typeof import('@/page')>()),
@@ -16,9 +16,25 @@ beforeEach(() => {
   setActivePinia(createPinia())
   vi.mocked(reloadPage).mockClear()
 })
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  actFor(null)
+  vi.unstubAllGlobals()
+})
 
 describe('apiFetch', () => {
+  it('says whose page is asking, so that a tab left open cannot act for the next person', async () => {
+    answer(200, {})
+    await apiFetch('/api/sync', { method: 'POST' })
+    expect(fetch).toHaveBeenLastCalledWith('/api/sync', { method: 'POST' })
+    actFor(2)
+    await apiFetch('/api/catalogue')
+    expect(fetch).toHaveBeenLastCalledWith('/api/catalogue', { headers: { 'X-Cue-Account': '2' } })
+    await apiFetch('/api/import/ratings', { method: 'POST', headers: { 'Content-Type': 'text/csv' }, body: 'x' })
+    expect(fetch).toHaveBeenLastCalledWith('/api/import/ratings', {
+      method: 'POST', headers: { 'Content-Type': 'text/csv', 'X-Cue-Account': '2' }, body: 'x',
+    })
+  })
+
   it('starts the page over once, however many calls find the session ended', async () => {
     answer(401, { error: 'signed_out', setupNeeded: false })
     const calls = await Promise.allSettled(Array.from({ length: 10 }, () => getCatalogue()))

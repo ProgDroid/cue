@@ -16,9 +16,9 @@ services:
       RUST_LOG: info,sqlx=warn
       # ASK_MODEL: claude-sonnet-5 # Uncomment to change Claude model for ranking.
     # Host side: publishing on 127.0.0.1 keeps the app reachable only from the
-    # server itself (preserves the single-user/localhost posture, D7) — use this
-    # behind a reverse proxy on the same host. To reach it directly from another
-    # machine, change to "8080:8080".
+    # server itself: use this behind a reverse proxy on the same host. "8080:8080"
+    # makes it reachable from other machines, but over plain http, where others on
+    # the network could read passwords (see the README).
     ports:
       - "127.0.0.1:8080:8080"
     volumes:

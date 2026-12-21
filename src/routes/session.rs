@@ -87,8 +87,8 @@ pub(super) async fn new_credentials(
     }
 }
 
-fn describe(name: &str, admin: bool, must_change: bool) -> serde_json::Value {
-    serde_json::json!({ "name": name, "admin": admin, "mustChange": must_change })
+fn describe(id: UserId, name: &str, admin: bool, must_change: bool) -> serde_json::Value {
+    serde_json::json!({ "id": id.0, "name": name, "admin": admin, "mustChange": must_change })
 }
 
 /// Start a session for a password that was right, and answer with its cookie.
@@ -111,6 +111,7 @@ async fn signed_in(
         HttpResponse::Ok()
             .insert_header((SET_COOKIE, session_cookie(&token, https)))
             .json(describe(
+                account.id,
                 &account.name,
                 account.is_admin,
                 account.must_change,
@@ -197,7 +198,7 @@ pub async fn sign_in(
 /// `GET /api/session`: who is signed in. Without a session the guard has already
 /// answered, saying whether the first account is still to be made.
 pub async fn show(user: CurrentUser) -> HttpResponse {
-    HttpResponse::Ok().json(describe(&user.name, user.admin, user.must_change))
+    HttpResponse::Ok().json(describe(user.id, &user.name, user.admin, user.must_change))
 }
 
 fn signed_out(req: &HttpRequest, done: anyhow::Result<()>) -> HttpResponse {
@@ -253,7 +254,7 @@ pub async fn change_password(
     match replace_password(&pool, &user, current, new).await {
         Ok(true) => {
             throttles.password.reset(&key);
-            HttpResponse::Ok().json(describe(&user.name, user.admin, false))
+            HttpResponse::Ok().json(describe(user.id, &user.name, user.admin, false))
         }
         // Not a 401, which would mean the session is over.
         Ok(false) => refusal(StatusCode::FORBIDDEN, "wrong_password"),

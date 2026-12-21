@@ -326,7 +326,7 @@ async fn the_first_visitor_makes_the_first_account_and_nobody_else_can() {
         login(" Ana ", PASSWORD),
     )
     .await;
-    let ana = json!({ "name": "Ana", "admin": true, "mustChange": false });
+    let ana = json!({ "id": 1, "name": "Ana", "admin": true, "mustChange": false });
     assert_eq!((made.status, &made.body), (200, &ana));
     let me = [made.session()];
     let shown = send!(&app, Method::GET, "/api/session", &me, Value::Null).await;
@@ -506,6 +506,29 @@ async fn a_first_password_must_be_changed_before_anything_else() {
     for (password, status) in [(PASSWORD, 401), ("a brand new one", 200)] {
         let r = send!(&app, Method::POST, path, &[], login("Bo", password)).await;
         assert_eq!(r.status, status, "{password}");
+    }
+}
+
+/// Tabs share the cookie: a page Ana left open must not act for Bo once Bo signs in.
+#[actix_web::test]
+async fn a_page_opened_by_somebody_else_is_refused() {
+    let (pool, _dir) = fresh_pool().await;
+    seed_titles(&pool).await;
+    let app = app!(pool);
+    let bo = sign_in(&pool, B).await;
+    let path = "/api/titles/8/rating";
+    for (page_of, status) in [("1", 401), ("nonsense", 401), ("", 401), ("2", 200)] {
+        let headers = [bo.clone(), ("x-cue-account", page_of.to_string())];
+        let r = send!(&app, Method::PUT, path, &headers, json!({ "rating": 9 })).await;
+        assert_eq!(r.status, status, "a page of '{page_of}'");
+        if status == 401 {
+            assert_eq!(r.body["error"], "signed_out");
+            let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_ratings")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(stored, 0);
+        }
     }
 }
 

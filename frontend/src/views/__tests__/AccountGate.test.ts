@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { setActivePinia, createPinia } from 'pinia'
 import App from '@/App.vue'
 import AppHeader from '@/components/AppHeader.vue'
@@ -14,8 +14,8 @@ vi.mock('@/page', async (original) => ({
 type Answer = [status: number, body: unknown]
 const SETUP: Answer = [401, { error: 'signed_out', setupNeeded: true }]
 const SIGNED_OUT: Answer = [401, { error: 'signed_out', setupNeeded: false }]
-const ANA: Answer = [200, { name: 'ána', admin: true, mustChange: false }]
-const MUST_CHANGE: Answer = [200, { name: 'Bo', admin: false, mustChange: true }]
+const ANA: Answer = [200, { id: 1, name: 'ána', admin: true, mustChange: false }]
+const MUST_CHANGE: Answer = [200, { id: 2, name: 'Bo', admin: false, mustChange: true }]
 
 /** Answers by "METHOD path", the last one repeating. Records what was sent. */
 let sent: { call: string; body: unknown }[]
@@ -53,6 +53,8 @@ beforeEach(() => {
   vi.mocked(isUnencrypted).mockReturnValue(false)
 })
 afterEach(() => vi.unstubAllGlobals())
+// App listens to the document, so one left mounted would answer in the next test.
+enableAutoUnmount(afterEach)
 
 describe('what each state shows', () => {
   it.each([
@@ -170,6 +172,15 @@ describe('choosing a password', () => {
     expect(alert(w)).toContain('already been created')
   })
 
+  it('can be put off by signing out', async () => {
+    server({ 'GET /api/session': [MUST_CHANGE], 'DELETE /api/session': [[200, null]] })
+    const w = await open()
+    await w.get('[data-test="sign-out"]').trigger('click')
+    await flushPromises()
+    expect(sent.at(-1)!.call).toBe('DELETE /api/session')
+    expect(reloadPage).toHaveBeenCalledTimes(1)
+  })
+
   it('replaces a password somebody else chose', async () => {
     server({ 'GET /api/session': [MUST_CHANGE], 'PUT /api/password': [[403, { error: 'wrong_password' }], ANA] })
     const w = await open()
@@ -181,6 +192,40 @@ describe('choosing a password', () => {
     expect(sent.at(-1)).toEqual({
       call: 'PUT /api/password', body: { current: 'the first one', new: 'my own password' },
     })
+    expect(reloadPage).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('coming back to a tab', () => {
+  const BO: Answer = [200, { id: 2, name: 'Bo', admin: false, mustChange: false }]
+  const look = async () => {
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+  }
+
+  it.each([
+    ['somebody else has signed in', ANA, BO, 1],
+    ['the session has ended', ANA, SIGNED_OUT, 1],
+    ['somebody has signed in', SIGNED_OUT, ANA, 1],
+    ['nothing has changed', ANA, ANA, 0],
+    ['nobody has signed in yet', SIGNED_OUT, SIGNED_OUT, 0],
+    ['the server does not answer', ANA, [500, null] as Answer, 0],
+  ])('when %s', async (_, then, now, reloads) => {
+    server({ 'GET /api/session': [then, now] })
+    await open()
+    await look()
+    expect(reloadPage).toHaveBeenCalledTimes(reloads)
+  })
+
+  it('also when the browser brings back a page from its history', async () => {
+    server({ 'GET /api/session': [ANA, BO] })
+    await open()
+    const show = (persisted: boolean) => window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted }))
+    show(false)
+    await flushPromises()
+    expect(sent).toHaveLength(1)
+    show(true)
+    await flushPromises()
     expect(reloadPage).toHaveBeenCalledTimes(1)
   })
 })

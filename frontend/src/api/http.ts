@@ -25,6 +25,13 @@ export class ApiError extends Error {
   }
 }
 
+let account: number | null = null
+
+/** Say whose page this is; `apiFetch` tells the server with every call. */
+export function actFor(id: number | null): void {
+  account = id
+}
+
 async function bodyOf(res: Response): Promise<Record<string, unknown>> {
   try {
     const body: unknown = await res.clone().json()
@@ -50,7 +57,11 @@ export async function apiError(res: Response): Promise<ApiError> {
  * that a new password is due, the page starts over and shows what is needed.
  */
 export async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
-  const res = init === undefined ? await fetch(input) : await fetch(input, init)
+  // Tabs share the sign-in. If somebody else has signed in from another one, the server
+  // sees that this page is not theirs and answers 401.
+  const asked = account === null ? init
+    : { ...init, headers: { ...(init?.headers as Record<string, string>), 'X-Cue-Account': String(account) } }
+  const res = asked === undefined ? await fetch(input) : await fetch(input, asked)
   if (res.status === 401
     || (res.status === 403 && (await bodyOf(res)).error === 'password_change_required')) {
     useSession().ended()

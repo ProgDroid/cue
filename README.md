@@ -68,12 +68,22 @@ it afterwards, so the copy is the only way back:
 ```sh
 docker compose stop cue
 docker compose cp cue:/data ./cue-backup    # check that it holds cue.db
-docker compose pull && docker compose up -d
+docker compose pull && docker compose up -d # the published image
+# or, if you build it yourself: git pull && docker compose up -d --build
 ```
 
-Then open cue and create your account at once. It gets all the ratings and statuses
-already there. Treat copies of the database as private: they hold everybody's data and
+Then open cue, refresh the page once if it looks like the old version, and create your
+account at once. It gets all the ratings and statuses already there. Treat copies of the database as private: they hold everybody's data and
 password hashes.
+
+To go back, put the copy in place of the new database, then start the earlier version:
+its image has a tag of its own, `sha-` and the short commit id.
+
+```sh
+docker compose stop cue
+docker compose run --rm --user root -v "$PWD/cue-backup":/backup cue \
+  sh -c 'rm -f /data/cue.db* && cp /backup/cue.db* /data/ && chown -R cue:cue /data'
+```
 
 ## Configuration
 

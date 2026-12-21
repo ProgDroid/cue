@@ -2,7 +2,7 @@ import { apiError, apiFetch } from './http'
 
 /** Where this browser stands with the server. */
 export type Session =
-  | { state: 'in' | 'mustChange'; name: string; admin: boolean }
+  | { state: 'in' | 'mustChange'; id: number; name: string; admin: boolean }
   | { state: 'setup' | 'signedOut' }
 
 const json = (method: string, body: unknown): RequestInit => ({
@@ -16,9 +16,10 @@ export async function getSession(): Promise<Session> {
   const res = await fetch('/api/session')
   const body = (await res.json()) as Record<string, unknown>
   if (res.status === 401) return { state: body.setupNeeded === true ? 'setup' : 'signedOut' }
-  if (!res.ok || typeof body.name !== 'string') throw await apiError(res)
+  if (!res.ok || typeof body.name !== 'string' || typeof body.id !== 'number') throw await apiError(res)
   return {
     state: body.mustChange === true ? 'mustChange' : 'in',
+    id: body.id,
     name: body.name,
     admin: body.admin === true,
   }
