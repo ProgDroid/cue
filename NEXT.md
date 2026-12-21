@@ -6,15 +6,16 @@ a finished show comes back only when there is an episode you have not seen. The 
 right on your real library.
 
 Both fixes from 20 December are on your server and went through their first nightly sync on
-21 December without errors. "For you" was loaded and ready at 04:03, so it can be opened and
-judged now. The check for new episodes on Disney+ and Crunchyroll covered about three of the
+21 December without errors. "For you" now opens fast, as you confirmed. The check for new episodes on Disney+ and Crunchyroll covered about three of the
 seven days it looks back, so it should reach the present on the second or third night.
 
-New, pushed but not yet on your server: every request cue makes to an outside service now has a
-time limit. Before, one stalled request could hang the nightly sync until you restarted cue.
+New, pushed but not yet on your server:
+- Every request cue makes to an outside service now has a time limit. Before, one stalled
+  request could hang the nightly sync until you restarted cue.
+- Each sync reads your Plex library once instead of twice.
 
-Suggested next: a login (starts with a short conversation), or a small one: reading your Plex
-library once per sync instead of twice.
+Next: a login. A design is waiting for your answer: where you will use cue from, and whether
+anyone else will use it.
 
 ## How to run
 - Backend tests: `cargo test`. Lint gate: `cargo clippy --all-targets -- -D warnings`.
@@ -35,8 +36,7 @@ newest of those and your own choice wins. "To watch" hides what you are done wit
 - Find DanDaDan. If you have rated it or marked it Watched, it should stay out of "To watch"
   and "For you" until the new season is out.
 - Open an anime you rated on AniList but not on IMDb: your rating should be there.
-- Open "For you", best as the first thing you do in cue that day. It should open in about a
-  second.
+- After the next sync, check a film or show you just played on Plex: its status should be right.
 - Open any title first thing in the morning: "More like this" should fill in at once too.
 - Go to Settings: the sync status card should also load straight away.
 - Scroll far down the library, open a title, press back. Do you land where you were?
@@ -65,7 +65,7 @@ newest of those and your own choice wins. "To watch" hides what you are done wit
 - An AniList rating is missing, or sits on the wrong title.
 - Any Plex poster is missing, blurry or oddly cropped.
 - "For you" feels too much like a list of popular titles, or lost something you liked.
-- "For you" is still slow on the first open after a sync.
+- "For you" is slow again on the first open after a sync.
 - Back from a title does not return you to the same place in the grid.
 - The rating filter misbehaves.
 
@@ -79,6 +79,8 @@ newest of those and your own choice wins. "To watch" hides what you are done wit
   streaming-catalogue cache, 4-15 s). Harmless at 4 am.
 
 ## Feedback log
+- 2026-12-21: "last change was fine, 'For you' was fast". The first page load with Trending is a
+  little slower, under 2 seconds, "wasn't that slow".
 - 2026-12-20: "last change was fine", and the faster "For you" deployed the same day.
 - 2026-12-20: "last change was fine" (watch status).
 - 2026-12-19: deployed and synced. The Apothecary Diaries having no badge is correct: season 3
