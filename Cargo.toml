@@ -22,9 +22,18 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 csv = "1"
 tokio-cron-scheduler = "0.15.1"
+argon2 = "0.6"
+sha2 = "0.11"
+getrandom = "0.4"
 
 [dev-dependencies]
 tempfile = "3"
+
+# Hashing one password unoptimised takes about a second.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }
